@@ -542,7 +542,7 @@ impl App {
             headless_size: config.headless_size(),
             agent_panel_sort,
             agent_view_override: None,
-            sidebar_agents: config.ui.sidebar.agents.clone(),
+            sidebar_agents: config.ui.sidebar.agents.layout.clone(),
             sidebar_spaces: config.ui.sidebar.spaces.clone(),
             next_agent_state_change_seq: 0,
             confirm_close: config.ui.confirm_close,
@@ -935,7 +935,7 @@ impl App {
                 self.configure_window_title(&config.ui.window_title);
                 self.state.agent_panel_sort =
                     agent_panel_sort_from_config(config.ui.agent_panel_sort);
-                self.state.sidebar_agents = config.ui.sidebar.agents.clone();
+                self.state.sidebar_agents = config.ui.sidebar.agents.layout.clone();
                 self.state.sidebar_spaces = config.ui.sidebar.spaces.clone();
                 self.state.sound = config.ui.sound.clone();
                 self.state.toast_config = config.ui.toast.clone();

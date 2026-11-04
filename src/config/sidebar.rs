@@ -447,7 +447,6 @@ impl Default for AgentHeaderConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AgentsSidebarConfig {
-    pub header: AgentHeaderConfig,
     #[serde(deserialize_with = "deserialize_sidebar_rows")]
     pub rows: AgentSidebarRows,
     #[serde(default, deserialize_with = "deserialize_rows_by_agent")]
@@ -475,7 +474,6 @@ impl Default for AgentsSidebarConfig {
                 ],
                 vec![AgentSidebarToken::Agent],
             ],
-            header: AgentHeaderConfig::default(),
             rows_by_agent: BTreeMap::new(),
             row_gap: DEFAULT_SIDEBAR_ROW_GAP,
         }
@@ -506,16 +504,54 @@ impl Default for SpacesSidebarConfig {
     }
 }
 
+/// File configuration separates client presentation commands from shared row layout.
+/// Runtime state receives only `layout`, never this wrapper or its header argv.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ClientAgentsSidebarConfig {
+    #[serde(flatten)]
+    pub layout: AgentsSidebarConfig,
+    pub header: AgentHeaderConfig,
+}
+
+impl std::ops::Deref for ClientAgentsSidebarConfig {
+    type Target = AgentsSidebarConfig;
+
+    fn deref(&self) -> &Self::Target {
+        &self.layout
+    }
+}
+
+impl std::ops::DerefMut for ClientAgentsSidebarConfig {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.layout
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct SidebarConfig {
-    pub agents: AgentsSidebarConfig,
+    pub agents: ClientAgentsSidebarConfig,
     pub spaces: SpacesSidebarConfig,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_is_excluded_from_the_shared_runtime_layout_projection() {
+        let config: SidebarConfig = toml::from_str(
+            "[agents]\nrow_gap = 2\n[agents.header]\ncommand = ['header', '--plain']",
+        )
+        .unwrap();
+        let layout: AgentsSidebarConfig = config.agents.layout.clone();
+        assert_eq!(layout.row_gap, 2);
+        let encoded = toml::to_string(&layout).unwrap();
+        assert!(!encoded.contains("header"));
+        assert!(!encoded.contains("command"));
+        assert_eq!(config.agents.header.command, ["header", "--plain"]);
+    }
 
     #[test]
     fn header_defaults_and_argv_round_trip() {

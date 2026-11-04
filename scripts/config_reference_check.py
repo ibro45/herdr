@@ -47,6 +47,7 @@ class StructField:
     name: str
     rust_type: str
     doc: str
+    flattened: bool = False
 
 
 @dataclass
@@ -151,6 +152,9 @@ def parse_struct_body(
                         name=field_name,
                         rust_type=match.group(2).strip(),
                         doc=" ".join(doc_lines),
+                        flattened=any(
+                            "flatten" in attr for attr in field_attrs if attr.startswith("#[serde")
+                        ),
                     )
                 )
         doc_lines = []
@@ -239,7 +243,8 @@ def collect_entries(model: Model, struct_name: str = ROOT_STRUCT, prefix: str = 
                     f"{dotted} is an open-ended array of tables; add it to "
                     "SKIPPED_SUBTREES and document it in prose"
                 )
-            entries.extend(collect_entries(model, inner, f"{dotted}."))
+            child_prefix = prefix if struct_field.flattened else f"{dotted}."
+            entries.extend(collect_entries(model, inner, child_prefix))
         else:
             entry = {"key": dotted, "rust_type": struct_field.rust_type, "doc": struct_field.doc}
             if inner in model.enums:

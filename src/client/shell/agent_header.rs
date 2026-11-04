@@ -25,7 +25,7 @@ impl Drop for HeaderRunner {
 }
 impl ClientShellState {
     pub(crate) fn tick_agent_header(&mut self, now: Instant) -> bool {
-        let config = self.config.agents.header.clone();
+        let config = self.config.agent_header_config.clone();
         let runner = &mut self.agent_header;
         let mut changed = false;
         if runner.config.as_ref() != Some(&config) {
@@ -251,11 +251,55 @@ mod tests {
         let abort = task.abort_handle();
         shell.agent_header.task = Some(task);
         shell.config.agent_header_rows = vec!["obsolete".into()];
-        shell.config.agents.header.max_rows = 2;
+        shell.config.agent_header_config.max_rows = 2;
         assert!(shell.tick_agent_header(now));
         tokio::task::yield_now().await;
         assert!(abort.is_finished());
         assert!(shell.config.agent_header_rows.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn header_reconfiguration_terminates_real_command_descendants() {
+        let root = std::env::temp_dir().join(format!(
+            "herdr-header-cancel-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let ready = root.join("ready");
+        let orphan = root.join("orphan");
+        let mut config = crate::config::Config::default();
+        config.ui.sidebar.agents.header.command = vec![
+            "sh".into(),
+            "-c".into(),
+            r#"(printf ready > "$1"; sleep 1; printf orphan > "$2") & wait"#.into(),
+            "header-test".into(),
+            ready.to_string_lossy().into_owned(),
+            orphan.to_string_lossy().into_owned(),
+        ];
+        let mut shell =
+            ClientShellState::new(super::super::ClientShellConfig::from_config(&config));
+        shell.tick_agent_header(Instant::now());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !ready.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("descendant started");
+        shell.config.agent_header_config.command.clear();
+        shell.tick_agent_header(Instant::now());
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let descendant_survived = orphan.exists();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(
+            !descendant_survived,
+            "cancelled descendant must not execute delayed side effects"
+        );
     }
 
     #[cfg(unix)]

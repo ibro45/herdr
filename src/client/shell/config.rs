@@ -142,7 +142,8 @@ impl ClientShellConfig {
             tab_bar_position: config.ui.tab_bar_position,
             hide_tab_bar_when_single_tab: config.ui.hide_tab_bar_when_single_tab,
             spaces: config.ui.sidebar.spaces.clone(),
-            agents: config.ui.sidebar.agents.clone(),
+            agents: config.ui.sidebar.agents.layout.clone(),
+            agent_header_config: config.ui.sidebar.agents.header.clone(),
             agent_header_rows: Vec::new(),
             agent_panel_sort: config.ui.agent_panel_sort,
             status_indicators: config.ui.status_indicators,
@@ -370,7 +371,8 @@ impl ClientShellConfig {
                 self.tab_bar_position = ui.tab_bar_position;
                 self.hide_tab_bar_when_single_tab = ui.hide_tab_bar_when_single_tab;
                 self.spaces = ui.sidebar.spaces.clone();
-                self.agents = ui.sidebar.agents.clone();
+                self.agents = ui.sidebar.agents.layout.clone();
+                self.agent_header_config = ui.sidebar.agents.header.clone();
                 self.agent_panel_sort = ui.agent_panel_sort;
                 self.status_indicators = ui.status_indicators;
                 self.sound_enabled = ui.sound.enabled;
@@ -541,6 +543,7 @@ mod tests {
         next.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
         next.ui.status_indicators = crate::config::StatusIndicatorStyle::Symbols;
         next.ui.sidebar.agents = toml::from_str("rows = [[{ token = 'machine', rules = [{ equals = 'Local', bold = true }] }]]\nrow_gap = 2").unwrap();
+        next.ui.sidebar.agents.header.command = vec!["client-only-header".into()];
         next.keys.prefix = crate::config::BindingConfig::one("ctrl+a");
 
         let diagnostics = shell.apply_live_config(&next, &[], &[]);
@@ -557,6 +560,7 @@ mod tests {
             crate::config::StatusIndicatorStyle::Symbols
         );
         assert_eq!(shell.agents.row_gap, 2);
+        assert_eq!(shell.agent_header_config.command, ["client-only-header"]);
         assert_eq!(
             shell.agents.rows[0][0]
                 .style_for_value("Local")

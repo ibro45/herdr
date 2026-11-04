@@ -148,6 +148,18 @@ def find_violations(paths, rules) -> list[str]:
 
 
 class UiHotPathArchitectureTests(unittest.TestCase):
+    def test_runtime_agent_layout_cannot_store_client_header_configuration(self) -> None:
+        from scripts.config_reference_check import parse_model
+
+        model = parse_model(sorted((PROJECT_ROOT / "src/config").glob("*.rs")))
+        self.assertEqual(
+            [field.name for field in model.structs["AgentsSidebarConfig"]],
+            ["rows", "rows_by_agent", "row_gap"],
+            "AppState's shared sidebar layout must remain header-free",
+        )
+        state = (PROJECT_ROOT / "src/app/state.rs").read_text()
+        self.assertIn("pub sidebar_agents: crate::config::AgentsSidebarConfig,", state)
+
     def test_render_hot_paths_avoid_known_expensive_runtime_queries(self) -> None:
         violations = find_violations(HOT_PATH_SOURCES, FORBIDDEN_CALLS)
 

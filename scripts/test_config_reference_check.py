@@ -94,6 +94,23 @@ def sample_model() -> Model:
 
 
 class CollectKeysTests(unittest.TestCase):
+    def test_flattened_layout_keeps_existing_public_keys(self) -> None:
+        model = Model()
+        parse_file("""
+        pub struct Config {
+            pub agents: ClientAgentsConfig,
+        }
+        pub struct ClientAgentsConfig {
+            #[serde(flatten)]
+            pub layout: Layout,
+            pub header: String,
+        }
+        pub struct Layout {
+            pub rows: String,
+        }
+        """, model)
+        self.assertEqual(collect_keys(model), {"agents.rows", "agents.header"})
+
     def test_walks_nested_structs_into_dotted_keys(self) -> None:
         keys = collect_keys(sample_model())
 
