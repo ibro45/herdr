@@ -1070,7 +1070,7 @@
           "key": "ui.sidebar.agents.header.command",
           "type": "list of strings",
           "default": "[]",
-          "description": "Local TUI client argv, without a shell. Empty disables the header. Plain stdout appears below Agents; empty output hides it. Output is limited to 16 KiB, sanitized and clipped. Failed refreshes retain output for at most two intervals, capped at five minutes."
+          "description": "Local TUI client argv, without a shell. Empty disables the header. Plain stdout appears below Agents; empty output hides it. Output is limited to 16 KiB, sanitized and clipped. Successful rows remain through the next scheduled refresh. Failed or overdue refreshes retain output for one additional interval, capped at five minutes; repeated failures never extend that deadline."
         },
         {
           "key": "ui.sidebar.agents.header.interval_seconds",

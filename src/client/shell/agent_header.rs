@@ -14,7 +14,7 @@ pub(super) struct HeaderRunner {
     config: Option<AgentHeaderConfig>,
     task: Option<tokio::task::JoinHandle<Result<Vec<String>, String>>>,
     next: Option<Instant>,
-    success: Option<Instant>,
+    expires_at: Option<Instant>,
 }
 impl Drop for HeaderRunner {
     fn drop(&mut self) {
@@ -34,7 +34,7 @@ impl ClientShellState {
             }
             runner.config = Some(config.clone());
             runner.next = None;
-            runner.success = None;
+            runner.expires_at = None;
             changed = !self.config.agent_header_rows.is_empty();
             self.config.agent_header_rows.clear();
         }
@@ -45,16 +45,15 @@ impl ClientShellState {
             if let Some(Ok(Ok(rows))) = task.now_or_never() {
                 changed |= self.config.agent_header_rows != rows;
                 self.config.agent_header_rows = rows;
-                runner.success = Some(now);
+                // Keep healthy rows through their already scheduled refresh. A
+                // failed or overdue refresh gets one interval of grace, at most
+                // five minutes; failures never move this successful deadline.
+                let refresh_due = runner.next.unwrap_or(now).max(now);
+                let grace = Duration::from_secs(config.interval_seconds.clamp(1, 300));
+                runner.expires_at = Some(refresh_due + grace);
             }
         }
-        // A failed command may retain its last successful output for at most two
-        // intervals, capped at five minutes. Never extend freshness on failure.
-        let stale = Duration::from_secs(config.interval_seconds.clamp(1, 150) * 2);
-        if runner
-            .success
-            .is_some_and(|success| now.saturating_duration_since(success) >= stale)
-        {
+        if runner.expires_at.is_some_and(|deadline| now >= deadline) {
             changed |= !self.config.agent_header_rows.is_empty();
             self.config.agent_header_rows.clear();
         }
@@ -243,7 +242,7 @@ mod tests {
         let now = Instant::now();
         shell.tick_agent_header(now);
         shell.config.agent_header_rows = vec!["old".into()];
-        shell.agent_header.success = Some(now);
+        shell.agent_header.expires_at = Some(now + Duration::from_secs(120));
         assert!(!shell.tick_agent_header(now + Duration::from_secs(119)));
         assert!(shell.tick_agent_header(now + Duration::from_secs(120)));
         assert!(shell.config.agent_header_rows.is_empty());
@@ -256,6 +255,42 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(abort.is_finished());
         assert!(shell.config.agent_header_rows.is_empty());
+    }
+
+    #[tokio::test]
+    async fn header_retains_healthy_rows_until_refresh_and_bounds_failed_refreshes() {
+        for interval in [60, 600, 86400] {
+            let mut config = crate::config::Config::default();
+            config.ui.sidebar.agents.header.interval_seconds = interval;
+            let mut shell =
+                ClientShellState::new(super::super::ClientShellConfig::from_config(&config));
+            let now = Instant::now();
+            shell.tick_agent_header(now);
+            shell.agent_header.next = Some(now + Duration::from_secs(interval));
+            shell.agent_header.task = Some(tokio::spawn(async { Ok(vec!["healthy".into()]) }));
+            tokio::task::yield_now().await;
+            assert!(shell.tick_agent_header(now));
+            let healthy_checks = if interval == 600 {
+                vec![301, 599]
+            } else {
+                vec![interval - 1]
+            };
+            for seconds in healthy_checks {
+                assert!(!shell.tick_agent_header(now + Duration::from_secs(seconds)));
+                assert_eq!(shell.config.agent_header_rows, ["healthy"]);
+            }
+            let expiry = interval + interval.min(300);
+            // Multiple failed refreshes must not extend the original deadline.
+            for seconds in [interval, expiry - 1] {
+                shell.agent_header.task =
+                    Some(tokio::spawn(async { Err("refresh failed".into()) }));
+                tokio::task::yield_now().await;
+                assert!(!shell.tick_agent_header(now + Duration::from_secs(seconds)));
+                assert_eq!(shell.config.agent_header_rows, ["healthy"]);
+            }
+            assert!(shell.tick_agent_header(now + Duration::from_secs(expiry)));
+            assert!(shell.config.agent_header_rows.is_empty());
+        }
     }
 
     #[cfg(unix)]
