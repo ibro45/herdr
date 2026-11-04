@@ -1067,6 +1067,30 @@
           ]
         },
         {
+          "key": "ui.sidebar.agents.header.command",
+          "type": "list of strings",
+          "default": "[]",
+          "description": "Local TUI client argv, without a shell. Empty disables the header. Plain stdout appears below Agents; empty output hides it. Output is limited to 16 KiB, sanitized and clipped. Failed refreshes retain output for at most two intervals, capped at five minutes."
+        },
+        {
+          "key": "ui.sidebar.agents.header.interval_seconds",
+          "type": "integer",
+          "default": "60",
+          "description": "Header command refresh interval, clamped to 1–86400 seconds. Only one command runs at a time; changing configuration cancels obsolete work."
+        },
+        {
+          "key": "ui.sidebar.agents.header.timeout_seconds",
+          "type": "integer",
+          "default": "5",
+          "description": "Header command timeout, clamped to 1–60 seconds. Timeout, cancellation and output overflow terminate its process group."
+        },
+        {
+          "key": "ui.sidebar.agents.header.max_rows",
+          "type": "integer",
+          "default": "6",
+          "description": "Maximum nonempty header lines, clamped to 1–16. Each line is capped at 1024 characters; narrow and short sidebars clip output."
+        },
+        {
           "key": "ui.sidebar.agents.row_gap",
           "type": "integer",
           "default": "0",

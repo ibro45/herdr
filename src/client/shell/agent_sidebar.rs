@@ -149,7 +149,30 @@ pub(super) fn render_agent_panel_header(
             })
             .add_modifier(Modifier::BOLD),
     );
+    for (index, row) in config
+        .agent_header_rows
+        .iter()
+        .take(area.height.saturating_sub(2) as usize)
+        .enumerate()
+    {
+        Paragraph::new(Line::from(row.as_str()))
+            .style(Style::default().fg(config.palette.text))
+            .render(
+                Rect::new(area.x, area.y + 2 + index as u16, area.width, 1),
+                buffer,
+            );
+    }
     true
+}
+
+pub(super) fn agent_body(area: Rect, config: &ClientShellConfig) -> Rect {
+    let offset = (3usize + config.agent_header_rows.len()).min(area.height as usize) as u16;
+    Rect::new(
+        area.x,
+        area.y.saturating_add(offset),
+        area.width,
+        area.height.saturating_sub(offset),
+    )
 }
 
 pub(super) fn render_agent_list<T>(
@@ -163,12 +186,7 @@ pub(super) fn render_agent_list<T>(
     row_lines: impl Fn(&T) -> usize,
     mut render_row: impl FnMut(&mut Buffer, Rect, &T, &mut ShellHitMap),
 ) {
-    let body = Rect::new(
-        area.x,
-        area.y.saturating_add(3),
-        area.width,
-        area.height.saturating_sub(3),
-    );
+    let body = agent_body(area, config);
     hits.agent_body = body;
     if body.is_empty() || rows.is_empty() {
         *agent_scroll = 0;

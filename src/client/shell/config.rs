@@ -124,6 +124,7 @@ impl ClientShellState {
                 self.reconcile_sidebar_cursor();
             }
         }
+        self.tick_agent_header(std::time::Instant::now());
         self.reconcile_input_source();
     }
 }
@@ -142,6 +143,7 @@ impl ClientShellConfig {
             hide_tab_bar_when_single_tab: config.ui.hide_tab_bar_when_single_tab,
             spaces: config.ui.sidebar.spaces.clone(),
             agents: config.ui.sidebar.agents.clone(),
+            agent_header_rows: Vec::new(),
             agent_panel_sort: config.ui.agent_panel_sort,
             status_indicators: config.ui.status_indicators,
             sound_enabled: config.ui.sound.enabled,

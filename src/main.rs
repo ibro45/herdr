@@ -358,6 +358,14 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # [ui.sidebar.agents.rows_by_agent]
 # claude = [["state_icon", "machine", "workspace", "tab"], ["terminal_title_stripped"], ["agent"]]
 
+# Optional command executed locally by this TUI client, without a shell.
+# Its plain-text stdout appears below agents; empty output hides the header.
+# [ui.sidebar.agents.header]
+# command = ["my-header-program", "--plain"]
+# interval_seconds = 60
+# timeout_seconds = 5
+# max_rows = 6
+
 # Expanded space rows. Built-ins are state_icon, state_text, workspace, branch, and git_status.
 # Custom values reported through workspace metadata use a $name token, for example $jj_status.
 # Inline token styles accept strict #RGB/#RRGGBB foregrounds plus bold and dim booleans.

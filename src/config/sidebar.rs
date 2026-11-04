@@ -423,9 +423,31 @@ where
     Ok(rows_by_agent)
 }
 
+/// Optional local-client command, executed as argv without a shell.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentHeaderConfig {
+    pub command: Vec<String>,
+    pub interval_seconds: u64,
+    pub timeout_seconds: u64,
+    pub max_rows: usize,
+}
+
+impl Default for AgentHeaderConfig {
+    fn default() -> Self {
+        Self {
+            command: Vec::new(),
+            interval_seconds: 60,
+            timeout_seconds: 5,
+            max_rows: 6,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AgentsSidebarConfig {
+    pub header: AgentHeaderConfig,
     #[serde(deserialize_with = "deserialize_sidebar_rows")]
     pub rows: AgentSidebarRows,
     #[serde(default, deserialize_with = "deserialize_rows_by_agent")]
@@ -453,6 +475,7 @@ impl Default for AgentsSidebarConfig {
                 ],
                 vec![AgentSidebarToken::Agent],
             ],
+            header: AgentHeaderConfig::default(),
             rows_by_agent: BTreeMap::new(),
             row_gap: DEFAULT_SIDEBAR_ROW_GAP,
         }
@@ -493,6 +516,21 @@ pub struct SidebarConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_defaults_and_argv_round_trip() {
+        let config: SidebarConfig =
+            toml::from_str("[agents.header]\ncommand = ['header', '--plain']").unwrap();
+        assert_eq!(config.agents.header.command, ["header", "--plain"]);
+        assert_eq!(config.agents.header.interval_seconds, 60);
+        assert_eq!(config.agents.header.timeout_seconds, 5);
+        assert_eq!(config.agents.header.max_rows, 6);
+        assert!(SidebarConfig::default().agents.header.command.is_empty());
+        assert_eq!(
+            toml::from_str::<SidebarConfig>(&toml::to_string(&config).unwrap()).unwrap(),
+            config
+        );
+    }
 
     #[test]
     fn defaults_match_the_compact_agent_and_existing_space_layouts() {

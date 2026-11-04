@@ -3060,3 +3060,45 @@ fn navigator_foreign_workspace_heading_keeps_the_workspace_target() {
         }] if activated == &endpoint_id && workspace_id == "ws_1"
     ));
 }
+
+#[test]
+fn command_header_shifts_agents_and_scroll_hitboxes_in_both_endpoint_layouts() {
+    for saved_machine in [false, true] {
+        let (mut state, _) = state_with_scrollable_agents();
+        if !saved_machine {
+            state.set_endpoint_catalog(&[]);
+        }
+        state.agent_scroll = 0;
+        state.compose(100, 28).unwrap();
+        let before = state.hits.agent_body;
+        state.config.agent_header_rows = vec!["HEADER weekly 42%".into(), "reset 2d".into()];
+        let frame = state.compose(100, 28).unwrap();
+        assert_eq!(state.hits.agent_body.y, before.y + 2);
+        assert_eq!(state.hits.agent_body.height, before.height - 2);
+        let buffer = frame.to_ratatui_buffer().unwrap();
+        assert_eq!(buffer[(before.x, before.y - 1)].symbol(), "H");
+        assert!(state
+            .hits
+            .agents
+            .iter()
+            .all(|(rect, _)| rect.y >= state.hits.agent_body.y));
+        assert!(state
+            .hits
+            .endpoint_agents
+            .iter()
+            .all(|(rect, _, _)| rect.y >= state.hits.agent_body.y));
+        assert_eq!(state.hits.agent_scrollbar.y, state.hits.agent_body.y);
+        state.agent_scroll = usize::MAX;
+        state.compose(100, 12).unwrap();
+        assert!(state
+            .hits
+            .agents
+            .iter()
+            .all(|(rect, _)| rect.bottom() <= state.hits.agent_body.bottom()));
+        assert!(state
+            .hits
+            .endpoint_agents
+            .iter()
+            .all(|(rect, _, _)| rect.bottom() <= state.hits.agent_body.bottom()));
+    }
+}
