@@ -576,6 +576,7 @@ fn unified_headings_show_names_and_folded_pane_counts_without_indicators() {
     let config: Config = toml::from_str(r##"
 [ui.sidebar.spaces]
 unified_tree = true
+row_gap = 2
 rows = [["state_icon", {token = "workspace", rules = [{equals = "Project", fg = "#129abc"}]}], ["branch"]]
 "##).unwrap();
     let mut data = snapshot();
@@ -615,6 +616,8 @@ rows = [["state_icon", {token = "workspace", rules = [{equals = "Project", fg = 
         frame.cells[usize::from(rect.y * frame.width + rect.x)].clone()
     };
     let other = state.hits.workspaces[1].rect;
+    assert_eq!(tab.y, header.bottom() + 1);
+    assert_eq!(other.y, tab.bottom() + 2);
     assert_eq!(
         heading_cell(&frame, other).fg,
         crate::protocol::color_to_u32(state.config.palette.accent)
@@ -623,7 +626,9 @@ rows = [["state_icon", {token = "workspace", rules = [{equals = "Project", fg = 
         heading_cell(&frame, header).modifier & crate::protocol::modifier_to_u16(Modifier::BOLD),
         0
     );
-    assert_eq!(row(&frame, tab).trim(), "▌   Dev server");
+    assert_eq!(row(&frame, tab).trim(), "▌ · Dev server");
+    let cell = |x| &frame.cells[usize::from(tab.y * frame.width + tab.x + x)];
+    assert_eq!(cell(2).fg, cell(4).fg);
     state.toggle_space_fold("ws_1".into());
     let folded = state.compose(106, 40).unwrap();
     assert_eq!(

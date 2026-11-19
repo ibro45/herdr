@@ -1286,6 +1286,7 @@ fn unified_space_renders_and_focuses_each_agent_in_a_shared_tab() {
         unified_tree = true
         show_other_panes = true
         [ui.sidebar.agents]
+        row_gap = 1
         rows = [["state_icon", "workspace", "terminal_title_stripped"], ["$launcher"]]
     "#,
     )
@@ -1338,7 +1339,10 @@ fn unified_space_renders_and_focuses_each_agent_in_a_shared_tab() {
         .find(|(_, id)| id == "shell_1")
         .unwrap()
         .0;
-    assert!(lines[usize::from(shell.y)].contains("File viewer"));
+    assert!(lines[usize::from(shell.y)].contains("· File viewer"));
+    for pair in state.hits.agents.windows(2) {
+        assert_eq!(pair[1].0.y, pair[0].0.bottom() + 1);
+    }
     let mouse = |kind| {
         RawInputEvent::Mouse(MouseEvent {
             kind,

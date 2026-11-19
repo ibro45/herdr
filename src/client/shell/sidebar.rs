@@ -378,11 +378,8 @@ pub(crate) fn render_sidebar(
         .map(|(index, _)| {
             entries.get(index + 1).map_or(0, |(next, tab)| match tab {
                 None if !next.indented => config.spaces.row_gap,
-                Some(SpaceChild::Agent(_))
-                    if matches!(entries[index].1, Some(SpaceChild::Agent(_))) =>
-                {
-                    config.agents.row_gap
-                }
+                Some(_) if entries[index].1.is_none() => config.spaces.row_gap.saturating_sub(1),
+                Some(_) if entries[index].1.is_some() => config.agents.row_gap,
                 _ => 0,
             })
         })
@@ -517,18 +514,13 @@ pub(crate) fn render_sidebar(
                 render_pane_highlight(buffer, rect, indent, palette);
             }
             let x = rect.x.saturating_add(if entry.indented { 6 } else { 4 });
-            put_segment(
-                buffer,
-                x,
-                y,
-                rect.right(),
-                label,
-                Style::default().fg(if focused {
-                    palette.text
-                } else {
-                    palette.subtext0
-                }),
-            );
+            let style = Style::default().fg(if focused {
+                palette.text
+            } else {
+                palette.subtext0
+            });
+            put_segment(buffer, x - 2, y, rect.right(), "·", style);
+            put_segment(buffer, x, y, rect.right(), label, style);
             y = y.saturating_add(1).saturating_add(gaps[entry_position]);
             continue;
         }

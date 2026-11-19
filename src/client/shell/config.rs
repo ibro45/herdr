@@ -1,5 +1,15 @@
 use super::*;
 
+fn client_spaces_config(config: &Config) -> SpacesSidebarConfig {
+    let mut spaces = config.ui.sidebar.spaces.clone();
+    // Permit the fork client to use its sidebar with an unmodified server's config.
+    if std::env::var("HERDR_UNIFIED_SIDEBAR").as_deref() == Ok("1") {
+        spaces.unified_tree = true;
+        spaces.show_other_panes = true;
+    }
+    spaces
+}
+
 pub(super) fn merged_config_diagnostic(
     local: Option<&str>,
     endpoint: Option<&str>,
@@ -121,7 +131,7 @@ impl ClientShellConfig {
             mobile_width_threshold: config.ui.mobile_width_threshold,
             tab_bar_position: config.ui.tab_bar_position,
             hide_tab_bar_when_single_tab: config.ui.hide_tab_bar_when_single_tab,
-            spaces: config.ui.sidebar.spaces.clone(),
+            spaces: client_spaces_config(config),
             agents: config.ui.sidebar.agents.clone(),
             agent_panel_sort: config.ui.agent_panel_sort,
             status_indicators: config.ui.status_indicators,
@@ -348,7 +358,7 @@ impl ClientShellConfig {
                 self.mobile_width_threshold = ui.mobile_width_threshold;
                 self.tab_bar_position = ui.tab_bar_position;
                 self.hide_tab_bar_when_single_tab = ui.hide_tab_bar_when_single_tab;
-                self.spaces = ui.sidebar.spaces.clone();
+                self.spaces = client_spaces_config(config);
                 self.agents = ui.sidebar.agents.clone();
                 self.agent_panel_sort = ui.agent_panel_sort;
                 self.status_indicators = ui.status_indicators;
