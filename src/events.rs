@@ -189,6 +189,7 @@ pub enum AppEvent {
     GitStatusRefreshed {
         results: Vec<WorkspaceGitStatus>,
         cache_updates: Vec<(std::path::PathBuf, GitStatusCacheEntry)>,
+        pane_results: Vec<crate::workspace::PaneGitStatus>,
     },
     /// Background validation of a saved membership after session restore.
     RestoredWorktreeSpaceChecked {

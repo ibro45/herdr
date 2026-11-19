@@ -359,6 +359,9 @@ fn agent_row_for(
             terminal_title: agent.terminal_title.as_deref(),
             terminal_title_stripped: agent.terminal_title_stripped.as_deref(),
             canonical_agent,
+            branch: tokens
+                .get(crate::workspace::PANE_BRANCH_TOKEN)
+                .map(String::as_str),
             tokens: &tokens,
         },
         state_text,
@@ -513,6 +516,80 @@ fn sidebar_status_text(status: crate::api::schema::AgentStatus) -> &'static str 
 mod tests {
     use super::*;
     use crate::ui::{ResolvedToken, ResolvedTokenKind};
+
+    #[test]
+    fn endpoint_branch_token_fills_the_branch_cell_and_keeps_launcher_right() {
+        let mut config = ClientShellConfig::from_config(&crate::config::Config::default());
+        config.agents.rows = toml::from_str::<crate::config::AgentsSidebarConfig>(
+            r#"rows = [["state_icon", "terminal_title_stripped"], ["branch", "agent"]]"#,
+        )
+        .unwrap()
+        .rows;
+        let mut snapshot = super::super::tests::snapshot();
+        // The cwd exists only on the endpoint; the client never probes it.
+        snapshot.panes[0].cwd = Some("/nonexistent/endpoint/checkout".into());
+        snapshot.panes[0].foreground_cwd = snapshot.panes[0].cwd.clone();
+        let agent = |tokens: Vec<(String, String)>| crate::protocol::ClientShellAgent {
+            pane_id: "pane_1".into(),
+            workspace_id: "ws_1".into(),
+            tab_id: "tab_1".into(),
+            name: None,
+            display_agent: Some("podex".into()),
+            agent: Some("podex".into()),
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: Some("Review".into()),
+            agent_status: crate::api::schema::AgentStatus::Idle,
+            state_change_seq: 0,
+            state_labels: Vec::new(),
+            tokens,
+            focused: false,
+        };
+
+        let with_branch = agent(vec![("branch".into(), "feature/endpoint".into())]);
+        let row = unified_agent_row(&snapshot, &with_branch, &config).unwrap();
+        assert_eq!(
+            row.rows[1],
+            vec![
+                ResolvedToken {
+                    kind: ResolvedTokenKind::Branch("feature/endpoint".into()),
+                    style: Default::default(),
+                },
+                ResolvedToken {
+                    kind: ResolvedTokenKind::Agent("podex".into()),
+                    style: Default::default(),
+                },
+            ]
+        );
+        for width in [12, 24, 40] {
+            let rect = Rect::new(0, 0, width, 2);
+            let mut buffer = Buffer::empty(rect);
+            render_agent_row(&mut buffer, rect, &row, &config);
+            let metadata = (0..width)
+                .map(|x| buffer[(x, 1)].symbol())
+                .collect::<String>();
+            assert!(metadata.ends_with("podex"), "{width}: {metadata}");
+            assert_eq!(metadata.contains("feature"), width >= 24, "{metadata}");
+        }
+
+        // Older endpoints and unknown checkouts send no branch: the cell
+        // stays empty and the launcher keeps the right edge.
+        for tokens in [Vec::new(), vec![("branch".into(), String::new())]] {
+            let row = unified_agent_row(&snapshot, &agent(tokens), &config).unwrap();
+            assert_eq!(
+                row.rows[1],
+                vec![ResolvedToken {
+                    kind: ResolvedTokenKind::Agent("podex".into()),
+                    style: Default::default(),
+                }]
+            );
+            let rect = Rect::new(0, 0, 24, 2);
+            let mut buffer = Buffer::empty(rect);
+            render_agent_row(&mut buffer, rect, &row, &config);
+            let metadata = (0..24).map(|x| buffer[(x, 1)].symbol()).collect::<String>();
+            assert_eq!(metadata.trim_start(), "podex", "{metadata}");
+        }
+    }
 
     #[test]
     fn unified_metadata_reserves_the_right_edge_for_the_launcher() {

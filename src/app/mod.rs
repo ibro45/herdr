@@ -126,6 +126,14 @@ pub struct App {
         Vec<(String, crate::workspace::WorktreeSpaceMembership)>,
     pub(crate) restored_worktree_validation_retry_at: Option<Instant>,
     pub(crate) git_status_cache: HashMap<std::path::PathBuf, crate::workspace::GitStatusCacheEntry>,
+    /// Latest background branch probe per agent pane, keyed by terminal. Read-only
+    /// for snapshots; valid only while the pane still reports the probed cwd.
+    pub(crate) pane_git_statuses:
+        HashMap<crate::terminal::TerminalId, crate::workspace::PaneGitStatus>,
+    /// Whether the last refresh scan (or a later agent detection) saw an agent
+    /// terminal. Agent checkouts are an endpoint fact independent of this
+    /// server's sidebar config; this keeps idle deadline checks O(1).
+    pub(crate) pane_git_agents_present: bool,
     pub(crate) pending_api_worktree_creates: HashMap<std::path::PathBuf, u64>,
     pub(crate) worktree_read_slots: std::sync::Arc<tokio::sync::Semaphore>,
     pub(crate) pending_api_worktree_removes: HashMap<String, u64>,
@@ -638,6 +646,10 @@ impl App {
             pending_restored_worktree_spaces: Vec::new(),
             restored_worktree_validation_retry_at: None,
             git_status_cache: HashMap::new(),
+            pane_git_statuses: HashMap::new(),
+            // Restore requests an identity refresh, whose scan sets this; later
+            // agents arrive through pane state updates.
+            pane_git_agents_present: false,
             pending_api_worktree_creates: HashMap::new(),
             worktree_read_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(8)),
             pending_api_worktree_removes: HashMap::new(),
@@ -1134,6 +1146,7 @@ mod tests {
         let changed = app.handle_internal_event_with_render_impact(AppEvent::GitStatusRefreshed {
             results: Vec::new(),
             cache_updates: Vec::new(),
+            pane_results: Vec::new(),
         });
 
         assert!(!changed);
@@ -1181,6 +1194,7 @@ mod tests {
         app.handle_internal_event(AppEvent::GitStatusRefreshed {
             results: Vec::new(),
             cache_updates: Vec::new(),
+            pane_results: Vec::new(),
         });
 
         assert!(!app.git_refresh_in_flight);
@@ -1207,6 +1221,7 @@ mod tests {
                 space: None,
             }],
             cache_updates: Vec::new(),
+            pane_results: Vec::new(),
         });
 
         assert!(app.render_dirty.is_pending());
@@ -1354,6 +1369,7 @@ mod tests {
             .try_send(AppEvent::GitStatusRefreshed {
                 results: Vec::new(),
                 cache_updates: Vec::new(),
+                pane_results: Vec::new(),
             })
             .unwrap();
 

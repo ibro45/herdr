@@ -1643,9 +1643,11 @@ impl AppState {
             AppEvent::GitStatusRefreshed {
                 results,
                 cache_updates,
+                pane_results,
             } => {
                 let _ = results;
                 let _ = cache_updates;
+                let _ = pane_results;
                 Vec::new()
             }
             AppEvent::RestoredWorktreeSpaceChecked {

@@ -156,7 +156,26 @@ pub(super) fn snapshot_with_completions(
             let focused = focused_pane_id.as_deref() == Some(pane_id.as_str());
             let mut state_labels = agent.state_labels.into_iter().collect::<Vec<_>>();
             state_labels.sort_by(|left, right| left.0.cmp(&right.0));
+            let explicit_branch = agent
+                .tokens
+                .contains_key(crate::workspace::PANE_BRANCH_TOKEN);
             let mut tokens = agent.tokens.into_iter().collect::<Vec<_>>();
+            // An explicit metadata token wins; otherwise project the cached
+            // background probe, only while it matches the pane's current cwd.
+            if let Some(branch) = agent
+                .foreground_cwd
+                .as_deref()
+                .or(agent.cwd.as_deref())
+                .filter(|_| !explicit_branch)
+                .and_then(|cwd| {
+                    app.cached_pane_git_branch(&agent.terminal_id, std::path::Path::new(cwd))
+                })
+            {
+                tokens.push((
+                    crate::workspace::PANE_BRANCH_TOKEN.to_owned(),
+                    branch.to_owned(),
+                ));
+            }
             tokens.sort_by(|left, right| left.0.cmp(&right.0));
             protocol::ClientShellAgent {
                 pane_id,
@@ -715,6 +734,210 @@ mod tests {
             .terminal_runtimes
             .values()
             .all(|runtime| runtime.test_scroll_metrics_reads() == 1));
+    }
+
+    /// Regression: a client whose agent rows show `branch` (or the
+    /// `$space_dock_branch` preset) must receive it from a server whose own
+    /// sidebar config shows no branch. Runs the real background refresh.
+    #[tokio::test(flavor = "current_thread")]
+    async fn snapshot_carries_agent_branch_without_server_branch_config() {
+        let base = std::env::temp_dir().join(format!(
+            "herdr-endpoint-branch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&base)
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args([
+                    "-c",
+                    "user.email=herdr@example.invalid",
+                    "-c",
+                    "user.name=Herdr",
+                ])
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(output.status.success(), "git {args:?} failed");
+        };
+        git(&["init", "--quiet", "--initial-branch=feature/endpoint"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "initial"]);
+
+        let stock = crate::config::Config::default();
+        let mut no_branch = crate::config::Config::default();
+        no_branch.ui.sidebar.spaces.rows = vec![vec![crate::config::SpaceSidebarToken::Workspace]];
+        no_branch.ui.sidebar.agents.rows = vec![vec![crate::config::AgentSidebarToken::Agent]];
+        for config in [stock, no_branch] {
+            let agent_rows = &config.ui.sidebar.agents;
+            assert!(
+                !std::iter::once(&agent_rows.rows)
+                    .chain(agent_rows.rows_by_agent.values())
+                    .flatten()
+                    .flatten()
+                    .any(|token| matches!(
+                        token.parts().0,
+                        crate::config::AgentSidebarToken::Branch
+                    )),
+                "server UI config must not request agent branches"
+            );
+            let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut app = crate::app::App::new(
+                &config,
+                crate::app::AppPolicy::TEST,
+                None,
+                api_rx,
+                crate::api::EventHub::default(),
+            );
+            let workspace = crate::workspace::Workspace::test_new("remote");
+            let pane_id = workspace.tabs[0].root_pane;
+            app.state.workspaces = vec![workspace];
+            app.state.active = Some(0);
+            app.state.ensure_test_terminals();
+            let terminal_id = app.state.workspaces[0]
+                .pane_state(pane_id)
+                .unwrap()
+                .attached_terminal_id
+                .clone();
+            app.state.terminals.get_mut(&terminal_id).unwrap().cwd = base.clone();
+            assert!(!app.pane_git_agents_present);
+            // The agent arrives through the real hook report path, then the
+            // periodic scheduler probes it; nothing is seeded by hand.
+            app.handle_internal_event(crate::events::AppEvent::HookStateReported {
+                pane_id,
+                source: "custom:test".into(),
+                agent_label: "pi".into(),
+                state: crate::detect::AgentState::Idle,
+                message: None,
+                seq: Some(1),
+                session_ref: None,
+            });
+            app.start_git_status_refresh_if_due(std::time::Instant::now());
+            assert!(app.git_refresh_in_flight, "agent pane schedules refresh");
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while app.git_refresh_in_flight {
+                    let event = app.event_rx.recv().await.expect("Git worker completion");
+                    app.handle_internal_event(event);
+                }
+            })
+            .await
+            .expect("Git refresh completes");
+
+            let shell = snapshot(&app, "boot", 1, None, None);
+            let public = app.public_pane_id(0, pane_id).unwrap();
+            let agent = shell
+                .agents
+                .iter()
+                .find(|agent| agent.pane_id == public)
+                .unwrap();
+            assert!(agent.tokens.contains(&(
+                crate::workspace::PANE_BRANCH_TOKEN.to_owned(),
+                "feature/endpoint".to_owned()
+            )));
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn snapshot_projects_cached_pane_branch_without_overriding_metadata() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        let mut workspace = crate::workspace::Workspace::test_new("remote");
+        let first = workspace.tabs[0].root_pane;
+        let second = workspace.test_split(ratatui::layout::Direction::Horizontal);
+        let third = workspace.test_split(ratatui::layout::Direction::Horizontal);
+        app.state.workspaces = vec![workspace];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+        // Remote-style paths: they exist only on the endpoint, never here.
+        let checkout = std::path::PathBuf::from("/nonexistent/endpoint/checkout");
+        let mut statuses = Vec::new();
+        let mut terminal_ids = Vec::new();
+        for pane_id in [first, second, third] {
+            let terminal_id = app.state.workspaces[0]
+                .pane_state(pane_id)
+                .unwrap()
+                .attached_terminal_id
+                .clone();
+            let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+            terminal.agent_name = Some(format!("agent-{terminal_id}"));
+            terminal.cwd = checkout.clone();
+            statuses.push(crate::workspace::PaneGitStatus {
+                terminal_id: terminal_id.clone(),
+                cwd: checkout.clone(),
+                status_cache_key: checkout.clone(),
+                branch: Some("feature/remote".into()),
+            });
+            terminal_ids.push(terminal_id);
+        }
+        assert!(app.apply_pane_git_statuses(statuses));
+        // The user's explicit metadata branch overrides the probe.
+        app.state
+            .terminals
+            .get_mut(&terminal_ids[1])
+            .unwrap()
+            .metadata_tokens
+            .patch(
+                std::collections::HashMap::from([(
+                    crate::workspace::PANE_BRANCH_TOKEN.to_owned(),
+                    Some("override".to_owned()),
+                )]),
+                None,
+                std::time::Instant::now(),
+            );
+        // A pane that moved since its probe shows no branch.
+        app.state.terminals.get_mut(&terminal_ids[2]).unwrap().cwd =
+            "/nonexistent/endpoint/elsewhere".into();
+
+        let branches = |app: &crate::app::App| {
+            let shell = snapshot(app, "boot", 1, None, None);
+            [first, second, third].map(|pane_id| {
+                let public = app.public_pane_id(0, pane_id).unwrap();
+                let agent = shell
+                    .agents
+                    .iter()
+                    .find(|agent| agent.pane_id == public)
+                    .unwrap();
+                agent
+                    .tokens
+                    .iter()
+                    .filter(|(key, _)| key == crate::workspace::PANE_BRANCH_TOKEN)
+                    .map(|(_, value)| value.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let cache_before = app.git_status_cache.clone();
+        assert_eq!(
+            branches(&app),
+            [
+                vec!["feature/remote".to_owned()],
+                vec!["override".to_owned()],
+                Vec::new(),
+            ]
+        );
+        // Serializing snapshots only reads cached results.
+        for _ in 0..3 {
+            branches(&app);
+        }
+        assert_eq!(app.git_status_cache, cache_before);
+        assert!(app.event_rx.try_recv().is_err());
+        assert!(!app.git_refresh_in_flight);
     }
 
     #[test]

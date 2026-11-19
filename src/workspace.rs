@@ -50,6 +50,21 @@ pub struct WorkspaceGitStatus {
     pub space: Option<GitSpaceMetadata>,
 }
 
+/// Agent token key carrying the server-resolved pane branch. An explicit
+/// metadata token with this key takes precedence.
+pub const PANE_BRANCH_TOKEN: &str = "branch";
+
+/// Branch of the checkout a pane's foreground process is working in, probed in
+/// the background for `cwd`. Consumers must ignore it once the pane's current
+/// directory differs from `cwd`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneGitStatus {
+    pub terminal_id: TerminalId,
+    pub cwd: PathBuf,
+    pub status_cache_key: PathBuf,
+    pub branch: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceGitStatusSnapshot {
     pub auto_label: String,

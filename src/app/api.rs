@@ -32,7 +32,8 @@ impl App {
             AppEvent::GitStatusRefreshed {
                 results,
                 cache_updates,
-            } => self.handle_git_status_refreshed(results, cache_updates),
+                pane_results,
+            } => self.handle_git_status_refreshed(results, cache_updates, pane_results),
             AppEvent::TabBarCommandFinished {
                 generation,
                 segment_index,
@@ -61,8 +62,10 @@ impl App {
         &mut self,
         results: Vec<crate::workspace::WorkspaceGitStatus>,
         cache_updates: Vec<(std::path::PathBuf, crate::workspace::GitStatusCacheEntry)>,
+        pane_results: Vec<crate::workspace::PaneGitStatus>,
     ) -> bool {
         self.git_refresh_in_flight = false;
+        let panes_changed = self.apply_pane_git_statuses(pane_results);
         for (key, entry) in cache_updates {
             self.git_status_cache.insert(key, entry);
         }
@@ -74,7 +77,8 @@ impl App {
         }
         let changed = self
             .state
-            .apply_workspace_git_statuses(&self.terminal_runtimes, results);
+            .apply_workspace_git_statuses(&self.terminal_runtimes, results)
+            || panes_changed;
         if changed {
             self.render_dirty.request_generic();
             self.render_notify.notify_one();
@@ -117,9 +121,10 @@ impl App {
         if let AppEvent::GitStatusRefreshed {
             results,
             cache_updates,
+            pane_results,
         } = ev
         {
-            self.handle_git_status_refreshed(results, cache_updates);
+            self.handle_git_status_refreshed(results, cache_updates, pane_results);
             return Vec::new();
         }
 
@@ -690,6 +695,7 @@ impl App {
     }
 
     pub(crate) fn emit_pane_state_update(&mut self, update: &crate::app::actions::PaneStateUpdate) {
+        self.note_pane_agent_identity_change(update);
         let Some(pane_id) = self.public_pane_id(update.ws_idx, update.pane_id) else {
             return;
         };

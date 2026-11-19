@@ -61,6 +61,8 @@ pub(crate) struct AgentTokenContext<'a> {
     pub(crate) terminal_title: Option<&'a str>,
     pub(crate) terminal_title_stripped: Option<&'a str>,
     pub(crate) canonical_agent: Option<crate::detect::Agent>,
+    /// Pane checkout branch; `None` when unknown, including older endpoints.
+    pub(crate) branch: Option<&'a str>,
     pub(crate) tokens: &'a std::collections::HashMap<String, String>,
 }
 
@@ -69,6 +71,12 @@ pub(crate) fn agent_rows(
     context: AgentTokenContext<'_>,
     state_text: &str,
 ) -> Vec<Vec<ResolvedToken>> {
+    let pane_branch = || {
+        context
+            .branch
+            .filter(|branch| !branch.is_empty())
+            .map(|branch| ResolvedTokenKind::Branch(branch.to_owned()))
+    };
     config
         .rows_for_agent(context.canonical_agent)
         .iter()
@@ -103,11 +111,12 @@ pub(crate) fn agent_rows(
                         AgentSidebarToken::TerminalTitleStripped => context
                             .terminal_title_stripped
                             .map(|value| ResolvedTokenKind::TerminalTitle(value.to_string())),
-                        AgentSidebarToken::Custom(name) => context
-                            .tokens
-                            .get(name)
-                            .cloned()
-                            .map(ResolvedTokenKind::Custom),
+                        AgentSidebarToken::Branch => pane_branch(),
+                        AgentSidebarToken::Custom(name) => match context.tokens.get(name) {
+                            Some(value) => Some(ResolvedTokenKind::Custom(value.clone())),
+                            None if name == "space_dock_branch" => pane_branch(),
+                            None => None,
+                        },
                         AgentSidebarToken::Styled { .. } => None,
                     }?;
                     let style = kind
@@ -226,7 +235,43 @@ mod tests {
             terminal_title: entry.terminal_title.as_deref(),
             terminal_title_stripped: entry.terminal_title_stripped.as_deref(),
             canonical_agent: entry.canonical_agent,
+            branch: entry.tokens.get("branch").map(String::as_str),
             tokens: &entry.tokens,
+        }
+    }
+
+    #[test]
+    fn space_dock_branch_preset_reads_the_endpoint_branch_as_a_fallback() {
+        let config: AgentsSidebarConfig = toml::from_str(
+            r#"rows = [["state_icon", "terminal_title_stripped"], ["$space_dock_branch", "agent"]]"#,
+        )
+        .unwrap();
+        let mut entry = entry();
+        let agent = ResolvedToken::unstyled(ResolvedTokenKind::Agent("pi".into()));
+        let row = |entry: &Entry| agent_rows(&config, context(entry), "idle").remove(1);
+
+        assert_eq!(row(&entry), vec![agent.clone()]);
+        entry
+            .tokens
+            .insert("branch".into(), "feature/endpoint".into());
+        assert_eq!(
+            row(&entry),
+            vec![
+                ResolvedToken::unstyled(ResolvedTokenKind::Branch("feature/endpoint".into())),
+                agent.clone()
+            ]
+        );
+        for explicit in ["custom/metadata", ""] {
+            entry
+                .tokens
+                .insert("space_dock_branch".into(), explicit.into());
+            assert_eq!(
+                row(&entry),
+                vec![
+                    ResolvedToken::unstyled(ResolvedTokenKind::Custom(explicit.into())),
+                    agent.clone()
+                ]
+            );
         }
     }
 
