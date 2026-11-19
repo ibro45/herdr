@@ -181,6 +181,12 @@ pub(super) struct ClientWorkspacePress {
     pub(super) start_row: u16,
 }
 
+pub(super) struct WorkspaceDragAutoscroll {
+    pub(super) point: (u16, u16),
+    pub(super) deadline: std::time::Instant,
+    pub(super) refresh_target: bool,
+}
+
 pub(super) struct ClientTabPress {
     pub(super) tab_id: String,
     pub(super) workspace_id: String,
@@ -217,6 +223,10 @@ pub(super) enum ClientChromeDrag {
     Workspace {
         source_workspace_id: String,
         target: Option<(Option<String>, u16)>,
+    },
+    WorktreeSibling {
+        source_workspace_id: String,
+        target_workspace_id: Option<String>,
     },
     PaneSplit {
         hit: PaneSplitHit,
@@ -369,6 +379,7 @@ pub(super) struct ClientNavigatorOverlay {
     pub(super) selected: Option<ClientNavigatorTarget>,
     pub(super) scroll: usize,
     pub(super) filter: Option<ClientNavigatorFilter>,
+    pub(super) group_workspaces: bool,
 }
 
 #[derive(Debug)]
@@ -517,10 +528,13 @@ pub(super) enum ClientContextMenuAction {
     NewWorktree,
     OpenWorktree,
     RemoveWorktree,
+    MoveWorkspaceUp,
+    MoveWorkspaceDown,
     ToggleGroup,
     NewTab,
     RenamePane,
     ClearPaneName,
+    MarkUnread,
     SwapWithFocusedPane,
     SplitRight,
     SplitDown,
@@ -538,6 +552,8 @@ pub(super) enum ClientContextMenuTarget {
         has_worktree_children: bool,
         close_group: bool,
         collapsed: bool,
+        can_move_up: bool,
+        can_move_down: bool,
     },
     Tab {
         tab_id: String,
@@ -548,6 +564,7 @@ pub(super) enum ClientContextMenuTarget {
         workspace_id: String,
         source_pane_id: Option<String>,
         has_manual_label: bool,
+        unread_completion: Option<(WorkspaceNavigationTarget, u64)>,
         right_click_passthrough: bool,
     },
 }
@@ -555,6 +572,7 @@ pub(super) enum ClientContextMenuTarget {
 #[derive(Debug)]
 pub(super) struct ClientContextMenuOverlay {
     pub(super) target: ClientContextMenuTarget,
+    pub(super) from_sidebar_cursor: bool,
     pub(super) x: u16,
     pub(super) y: u16,
     pub(super) highlighted: usize,
@@ -881,8 +899,11 @@ pub(crate) struct ClientShellState {
     pub(super) last_sidebar_divider_click: Option<std::time::Instant>,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
+    pub(super) workspace_drag_autoscroll: Option<WorkspaceDragAutoscroll>,
     pub(super) tab_press: Option<ClientTabPress>,
     pub(super) folded_spaces: HashSet<String>,
+    /// Persisted Space folds keyed by endpoint storage key, including inactive endpoints.
+    pub(super) space_folds: HashMap<String, preferences::ClientSpaceFolds>,
     pub(super) collapsed_groups: HashSet<String>,
     pub(super) remote_collapsed_groups: HashMap<ClientEndpointId, HashSet<String>>,
     pub(super) workspace_scroll: usize,
@@ -904,6 +925,7 @@ pub(crate) struct ClientShellState {
     pub(super) collapsed_endpoints: HashSet<ClientEndpointId>,
     pub(super) mode: ClientShellMode,
     pub(super) navigate_workspace_id: Option<WorkspaceNavigationTarget>,
+    pub(super) sidebar_cursor: Option<super::sidebar_navigation::SidebarCursor>,
     pub(super) pending_workspace_highlight: Option<PendingWorkspaceHighlight>,
     pub(super) reveal_navigation_workspace: bool,
     pub(super) overlay: Option<ClientShellOverlay>,
@@ -991,6 +1013,7 @@ pub(super) fn release_notes_state(
 #[derive(Clone, Copy)]
 pub(super) struct WorkspaceEntry {
     pub(super) index: usize,
+    pub(super) number: usize,
     pub(super) indented: bool,
     pub(super) last_child: bool,
 }
@@ -1032,6 +1055,11 @@ impl ClientShellState {
                 .or_default()
                 .extend(saved.collapsed_groups);
         }
+        let space_folds = preferences
+            .space_folds
+            .into_iter()
+            .map(|saved| (saved.endpoint.clone(), saved))
+            .collect();
         Self {
             machine_diagnostics: Default::default(),
             config,
@@ -1056,8 +1084,10 @@ impl ClientShellState {
             last_sidebar_divider_click: None,
             chrome_drag: None,
             workspace_press: None,
+            workspace_drag_autoscroll: None,
             tab_press: None,
             folded_spaces: HashSet::new(),
+            space_folds,
             collapsed_groups: preferences.collapsed_groups.into_iter().collect(),
             remote_collapsed_groups,
             workspace_scroll: 0,
@@ -1079,6 +1109,7 @@ impl ClientShellState {
             collapsed_endpoints: HashSet::new(),
             mode: ClientShellMode::Terminal,
             navigate_workspace_id: None,
+            sidebar_cursor: None,
             pending_workspace_highlight: None,
             reveal_navigation_workspace: false,
             overlay,
@@ -1178,6 +1209,33 @@ impl ClientShellState {
         if !self.folded_spaces.remove(&id) {
             self.folded_spaces.insert(id);
         }
+        if self.record_active_space_folds() {
+            self.store_chrome_preferences();
+        }
+    }
+
+    /// Mirrors the active endpoint's folds into the persisted record for the current
+    /// boot, returning whether it changed. Only called after a fold mutation.
+    pub(super) fn record_active_space_folds(&mut self) -> bool {
+        let Some(boot_id) = self.snapshot.as_deref().map(|snapshot| &snapshot.boot_id) else {
+            return false;
+        };
+        let key = self.active_endpoint_id.storage_key();
+        if self.folded_spaces.is_empty() {
+            return self.space_folds.remove(&key).is_some();
+        }
+        let mut workspace_ids = self.folded_spaces.iter().cloned().collect::<Vec<_>>();
+        workspace_ids.sort();
+        let record = preferences::ClientSpaceFolds {
+            endpoint: key.clone(),
+            boot_id: boot_id.clone(),
+            workspace_ids,
+        };
+        if self.space_folds.get(&key) == Some(&record) {
+            return false;
+        }
+        self.space_folds.insert(key, record);
+        true
     }
 
     pub(super) fn toggle_collapsed_group(&mut self, endpoint_id: &ClientEndpointId, key: String) {
@@ -1210,12 +1268,9 @@ impl ClientShellState {
     }
 
     pub(super) fn reveal_workspace(&mut self, workspace_id: &str) {
-        if self
-            .hits
-            .workspaces
-            .iter()
-            .any(|hit| hit.workspace_id == workspace_id)
-        {
+        if self.hits.workspaces.iter().any(|hit| {
+            hit.endpoint_id == self.active_endpoint_id && hit.workspace_id == workspace_id
+        }) {
             return;
         }
         let target = self.snapshot.as_deref().and_then(|snapshot| {
@@ -1271,6 +1326,7 @@ impl ClientShellState {
         self.popup_terminal_id = None;
         self.chrome_drag = None;
         self.workspace_press = None;
+        self.workspace_drag_autoscroll = None;
         self.tab_press = None;
         self.workspace_scroll = 0;
         self.agent_scroll = 0;
@@ -1296,6 +1352,7 @@ impl ClientShellState {
         self.endpoint_error = None;
         self.endpoint_error_deadline = None;
         self.navigate_workspace_id = None;
+        self.sidebar_cursor = None;
         self.pending_workspace_highlight = None;
         self.overlay = self
             .config
@@ -1347,15 +1404,36 @@ impl ClientShellState {
         {
             return;
         }
-        if endpoint_boot_changed {
+        let fold_identity_changed = endpoint_boot_changed
+            || self
+                .snapshot
+                .as_ref()
+                .is_none_or(|current| current.boot_id != snapshot.boot_id);
+        let mut space_folds_changed = false;
+        if fold_identity_changed {
+            // Workspace IDs may be reused by a new boot, so a record from another boot
+            // is discarded rather than matched.
             self.folded_spaces.clear();
-        } else if !self.folded_spaces.is_empty() {
-            let spaces: HashSet<_> = snapshot
-                .workspaces
-                .iter()
-                .map(|space| space.workspace_id.as_str())
-                .collect();
-            self.folded_spaces.retain(|id| spaces.contains(id.as_str()));
+            let key = self.active_endpoint_id.storage_key();
+            if let Some(saved) = self.space_folds.get(&key) {
+                if saved.boot_id == snapshot.boot_id {
+                    self.folded_spaces
+                        .extend(saved.workspace_ids.iter().cloned());
+                } else {
+                    self.space_folds.remove(&key);
+                    space_folds_changed = true;
+                }
+            }
+        }
+        if !self.folded_spaces.is_empty() {
+            let before = self.folded_spaces.len();
+            self.folded_spaces.retain(|id| {
+                snapshot
+                    .workspaces
+                    .iter()
+                    .any(|space| &space.workspace_id == id)
+            });
+            space_folds_changed |= self.folded_spaces.len() != before;
         }
         // Screen revisions restart per connection. Keep the displayed surface for selection
         // content comparisons, but retire speculative frames from the old connection.
@@ -1420,8 +1498,10 @@ impl ClientShellState {
             let preview = (self.mode == ClientShellMode::Navigate)
                 .then(|| self.navigate_workspace_id.take())
                 .flatten();
+            let sidebar_cursor = self.sidebar_cursor.take();
             self.reset_endpoint_projection();
             self.navigate_workspace_id = preview;
+            self.sidebar_cursor = sidebar_cursor;
         } else if let Some(previous) = self
             .snapshot
             .as_deref()
@@ -1560,7 +1640,10 @@ impl ClientShellState {
                 }
             }
         }
-        if self.mode == ClientShellMode::Navigate && self.navigate_workspace_id.is_none() {
+        if self.mode == ClientShellMode::Navigate
+            && self.navigate_workspace_id.is_none()
+            && self.sidebar_cursor.is_none()
+        {
             self.navigate_workspace_id = snapshot
                 .focused_workspace_id
                 .as_deref()
@@ -1632,6 +1715,11 @@ impl ClientShellState {
             }
         }
         self.snapshot = Some(snapshot);
+        // Write only for an invalidated boot record or a pruned workspace.
+        if space_folds_changed {
+            self.record_active_space_folds();
+            self.store_chrome_preferences();
+        }
         self.reconcile_pending_workspace_highlight();
         let pending_surface = self.pending_pane_surface.take();
         if let Some(surface) = pending_surface {
@@ -1724,6 +1812,7 @@ impl ClientShellState {
             }
             self.mode = ClientShellMode::Terminal;
             self.navigate_workspace_id = None;
+            self.sidebar_cursor = None;
             if !matches!(
                 self.overlay.as_ref(),
                 Some(ClientShellOverlay::Onboarding | ClientShellOverlay::ProductAnnouncement(_))
@@ -1929,6 +2018,11 @@ impl ClientShellState {
         self.selection_autoscroll_deadline
             .into_iter()
             .chain(self.selection_repaint_deadline)
+            .chain(
+                self.workspace_drag_autoscroll
+                    .as_ref()
+                    .map(|scroll| scroll.deadline),
+            )
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).min(default))
             .unwrap_or(default)

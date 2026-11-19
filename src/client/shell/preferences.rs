@@ -28,6 +28,19 @@ pub(super) struct ClientChromePreferences {
     pub(super) collapsed_groups: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) remote_collapsed_groups: Vec<ClientRemoteCollapsedGroups>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) space_folds: Vec<ClientSpaceFolds>,
+}
+
+/// Folded Space headings for one endpoint. Workspace IDs can be reused after an
+/// endpoint restart, so the record only applies to the boot that wrote it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct ClientSpaceFolds {
+    /// `ClientEndpointId::storage_key()` of the owning endpoint.
+    pub(super) endpoint: String,
+    pub(super) boot_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) workspace_ids: Vec<String>,
 }
 
 pub(super) fn path_for_local_endpoint(socket_path: &Path) -> PathBuf {

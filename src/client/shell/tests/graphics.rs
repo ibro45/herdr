@@ -274,6 +274,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             selected: None,
             scroll: 0,
             filter: None,
+            group_workspaces: false,
         }),
         ClientShellOverlay::WorktreeCreate(ClientWorktreeCreateOverlay {
             source_workspace_id: "ws_1".into(),
@@ -304,6 +305,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
                 tab_id: "tab_1".into(),
                 workspace_id: "ws_1".into(),
             },
+            from_sidebar_cursor: false,
             x: 35,
             y: 8,
             highlighted: 0,

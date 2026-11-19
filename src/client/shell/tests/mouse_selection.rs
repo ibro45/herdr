@@ -1233,9 +1233,12 @@ fn context_menu_keyboard_and_outside_click_are_client_owned() {
 
 #[test]
 fn spaces_tree_folds_one_space_and_focuses_a_tab_in_another() {
-    let config: Config = toml::from_str("[ui.sidebar.spaces]\nunified_tree = true").unwrap();
+    let config: Config =
+        toml::from_str("[ui.sidebar.spaces]\nunified_tree = true\nshow_other_panes = true")
+            .unwrap();
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let mut data = snapshot();
+    data.panes.clear();
     let mut other = data.workspaces[0].clone();
     other.workspace_id = "other".into();
     other.active_tab_id = "other-tab".into();
@@ -1274,6 +1277,147 @@ fn spaces_tree_folds_one_space_and_focuses_a_tab_in_another() {
         matches!(&outcome.actions[..], [ClientShellAction::Endpoint { request, .. }]
         if matches!(&request.method, crate::api::schema::Method::TabFocus(target) if target.tab_id == "other-tab"))
     );
+}
+
+#[test]
+fn unified_space_clicks_both_agent_lines_and_tracks_tab_bar_focus() {
+    let mut config = Config::default();
+    config.ui.sidebar.spaces.unified_tree = true;
+    config.ui.sidebar.agents =
+        toml::from_str(r#"rows = [["state_icon", "terminal_title_stripped"], ["$launcher"]]"#)
+            .unwrap();
+    let mut data = snapshot();
+    data.tabs.push(ClientShellTab {
+        tab_id: "tab_2".into(),
+        number: 2,
+        focused: false,
+        ..data.tabs[0].clone()
+    });
+    for (pane_id, tab_id) in [("pane_b", "tab_1"), ("pane_c", "tab_2")] {
+        data.panes.push(ClientShellPane {
+            pane_id: pane_id.into(),
+            tab_id: tab_id.into(),
+            focused: false,
+            ..data.panes[0].clone()
+        });
+        data.agents.push(ClientShellAgent {
+            pane_id: pane_id.into(),
+            workspace_id: "ws_1".into(),
+            tab_id: tab_id.into(),
+            name: None,
+            display_agent: None,
+            agent: None,
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: Some(pane_id.into()),
+            agent_status: AgentStatus::Working,
+            state_change_seq: 1,
+            state_labels: Vec::new(),
+            tokens: vec![("launcher".into(), "shell".into())],
+            focused: false,
+        });
+    }
+    let present = |state: &mut ClientShellState, pane_id: &str, tab_id: &str, revision| {
+        let mut data = data.clone();
+        data.revision = revision;
+        data.focused_pane_id = Some(pane_id.into());
+        data.focused_tab_id = Some(tab_id.into());
+        data.workspaces[0].active_tab_id = tab_id.into();
+        for tab in &mut data.tabs {
+            tab.focused = tab.tab_id == tab_id;
+        }
+        for pane in &mut data.panes {
+            pane.focused = pane.pane_id == pane_id;
+        }
+        for agent in &mut data.agents {
+            agent.focused = agent.pane_id == pane_id;
+        }
+        let mut surface = surface();
+        surface.projection_revision = revision;
+        surface.panes[0].pane_id = pane_id.into();
+        state.set_snapshot(Box::new(data));
+        state.set_pane_surface(surface);
+        state.compose(106, 40).unwrap()
+    };
+    let click = |state: &mut ClientShellState, column, row| {
+        state.handle_raw_events(
+            [
+                MouseEventKind::Down(MouseButton::Left),
+                MouseEventKind::Up(MouseButton::Left),
+            ]
+            .map(|kind| {
+                RawInputEvent::Mouse(MouseEvent {
+                    kind,
+                    column,
+                    row,
+                    modifiers: KeyModifiers::empty(),
+                })
+            })
+            .into_iter()
+            .collect(),
+        )
+    };
+    let assert_highlight = |state: &ClientShellState, frame: &FrameData, expected: &str| {
+        assert_eq!(
+            state.snapshot.as_ref().unwrap().focused_pane_id.as_deref(),
+            Some(expected)
+        );
+        assert_eq!(state.hits.panes[0].pane_id, expected);
+        let accent = crate::protocol::color_to_u32(state.config.palette.accent);
+        for (rect, id) in &state.hits.agents {
+            for y in rect.y..rect.bottom() {
+                let cell = &frame.cells[usize::from(y * frame.width + rect.x)];
+                if id == expected {
+                    assert_eq!(cell.symbol, "▌");
+                    assert_eq!(cell.fg, accent);
+                } else {
+                    assert_ne!(cell.symbol, "▌");
+                }
+            }
+        }
+    };
+    for show_other_panes in [true, false] {
+        let mut shell_config = ClientShellConfig::from_config(&config);
+        shell_config.spaces.show_other_panes = show_other_panes;
+        let mut state = ClientShellState::new(shell_config);
+        let frame = present(&mut state, "pane_1", "tab_1", 1);
+        assert_eq!(
+            state.hits.agents.iter().any(|(_, id)| id == "pane_1"),
+            show_other_panes
+        );
+        assert_highlight(&state, &frame, "pane_1");
+        let b = state
+            .hits
+            .agents
+            .iter()
+            .find(|(_, id)| id == "pane_b")
+            .unwrap()
+            .0;
+        assert_eq!(b.height, 2);
+        for y in b.y..b.bottom() {
+            let outcome = click(&mut state, b.x, y);
+            assert!(
+                matches!(&outcome.actions[..], [ClientShellAction::Endpoint { request, .. }]
+                    if matches!(&request.method, crate::api::schema::Method::PaneFocus(target) if target.pane_id == "pane_b"))
+            );
+        }
+        let frame = present(&mut state, "pane_b", "tab_1", 2);
+        assert_highlight(&state, &frame, "pane_b");
+        let tab = state
+            .hits
+            .tabs
+            .iter()
+            .find(|(_, id)| id == "tab_2")
+            .unwrap()
+            .0;
+        let outcome = click(&mut state, tab.x + 1, tab.y);
+        assert!(
+            matches!(&outcome.actions[..], [ClientShellAction::Endpoint { request, .. }]
+                if matches!(&request.method, crate::api::schema::Method::TabFocus(target) if target.tab_id == "tab_2"))
+        );
+        let frame = present(&mut state, "pane_c", "tab_2", 3);
+        assert_highlight(&state, &frame, "pane_c");
+    }
 }
 
 #[test]
@@ -1317,6 +1461,11 @@ fn unified_space_renders_and_focuses_each_agent_in_a_shared_tab() {
             focused: id == "pane_1",
         });
     }
+    data.panes.push(ClientShellPane {
+        pane_id: "pane_2".into(),
+        focused: false,
+        ..data.panes[0].clone()
+    });
     data.panes.push(ClientShellPane {
         pane_id: "shell_1".into(),
         label: Some("File viewer".into()),
@@ -1418,7 +1567,7 @@ fn unified_space_renders_and_focuses_each_agent_in_a_shared_tab() {
     assert!(
         header[..header.find('│').unwrap()]
             .trim_end()
-            .ends_with("[2]"),
+            .ends_with("[3]"),
         "{header}"
     );
 }

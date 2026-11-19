@@ -21,12 +21,23 @@ impl ClientContextMenuOverlay {
             ],
             ClientContextMenuTarget::Workspace {
                 is_linked_worktree: true,
+                can_move_up,
+                can_move_down,
                 ..
-            } => vec![
-                item("Rename", Action::Rename),
-                item("Close", Action::Close),
-                item("Delete worktree checkout...", Action::RemoveWorktree),
-            ],
+            } => {
+                let mut items = vec![
+                    item("Rename", Action::Rename),
+                    item("Close", Action::Close),
+                    item("Delete worktree checkout...", Action::RemoveWorktree),
+                ];
+                if *can_move_up {
+                    items.push(item("Move up", Action::MoveWorkspaceUp));
+                }
+                if *can_move_down {
+                    items.push(item("Move down", Action::MoveWorkspaceDown));
+                }
+                items
+            }
             ClientContextMenuTarget::Workspace {
                 has_worktree_children: true,
                 close_group,
@@ -41,7 +52,11 @@ impl ClientContextMenuOverlay {
                 item("New worktree", Action::NewWorktree),
                 item("Open worktree...", Action::OpenWorktree),
                 item(
-                    if *collapsed { "Expand" } else { "Collapse" },
+                    if *collapsed {
+                        "Expand worktree group"
+                    } else {
+                        "Collapse worktree group"
+                    },
                     Action::ToggleGroup,
                 ),
             ],
@@ -53,12 +68,16 @@ impl ClientContextMenuOverlay {
             ClientContextMenuTarget::Pane {
                 source_pane_id,
                 has_manual_label,
+                unread_completion,
                 right_click_passthrough,
                 ..
             } => {
                 let mut items = vec![item("Rename pane", Action::RenamePane)];
                 if *has_manual_label {
                     items.push(item("Clear pane name", Action::ClearPaneName));
+                }
+                if unread_completion.is_some() {
+                    items.push(item("Mark unread", Action::MarkUnread));
                 }
                 if source_pane_id.is_some() {
                     items.push(item("Swap with focused pane", Action::SwapWithFocusedPane));
@@ -84,6 +103,51 @@ impl ClientContextMenuOverlay {
 }
 
 impl ClientShellState {
+    pub(super) fn open_sidebar_context_menu(
+        &mut self,
+        target: ClientEndpointFocusTarget,
+        x: u16,
+        y: u16,
+    ) {
+        match target {
+            ClientEndpointFocusTarget::Workspace(workspace_id) => {
+                self.open_workspace_context_menu(workspace_id, x, y);
+            }
+            ClientEndpointFocusTarget::Tab(tab_id) => self.open_tab_context_menu(tab_id, x, y),
+            ClientEndpointFocusTarget::Pane(pane_id) => self.open_pane_context_menu(pane_id, x, y),
+            #[cfg(windows)]
+            ClientEndpointFocusTarget::Notification { .. } => {}
+        }
+    }
+
+    pub(super) fn open_sidebar_cursor_context_menu(&mut self, target: ClientEndpointFocusTarget) {
+        let rect = match &target {
+            ClientEndpointFocusTarget::Workspace(id) => self
+                .hits
+                .workspaces
+                .iter()
+                .find(|hit| hit.workspace_id == *id && hit.endpoint_id == self.active_endpoint_id)
+                .map(|hit| hit.rect),
+            ClientEndpointFocusTarget::Tab(id) => self
+                .hits
+                .space_tabs
+                .iter()
+                .find_map(|(rect, tab_id)| (tab_id == id).then_some(*rect)),
+            ClientEndpointFocusTarget::Pane(id) => self
+                .hits
+                .agents
+                .iter()
+                .find_map(|(rect, pane_id)| (pane_id == id).then_some(*rect)),
+            #[cfg(windows)]
+            ClientEndpointFocusTarget::Notification { .. } => None,
+        }
+        .unwrap_or(self.hits.workspace_body);
+        self.open_sidebar_context_menu(target, rect.x, rect.y);
+        if let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() {
+            menu.from_sidebar_cursor = true;
+        }
+    }
+
     pub(super) fn open_workspace_context_menu(&mut self, workspace_id: String, x: u16, y: u16) {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return;
@@ -108,6 +172,7 @@ impl ClientShellState {
         let collapsed = worktree.is_some_and(|worktree| {
             self.group_is_collapsed(&self.active_endpoint_id, &worktree.key)
         });
+        let (up, down) = self.worktree_sibling_neighbors(&workspace_id);
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
                 workspace_id,
@@ -116,7 +181,10 @@ impl ClientShellState {
                 has_worktree_children,
                 close_group,
                 collapsed,
+                can_move_up: up.is_some(),
+                can_move_down: down.is_some(),
             },
+            from_sidebar_cursor: false,
             x,
             y,
             highlighted: 0,
@@ -136,6 +204,7 @@ impl ClientShellState {
                 tab_id,
                 workspace_id: tab.workspace_id.clone(),
             },
+            from_sidebar_cursor: false,
             x,
             y,
             highlighted: 0,
@@ -151,16 +220,29 @@ impl ClientShellState {
         };
         let source_pane_id = snapshot
             .focused_pane_id
-            .clone()
-            .filter(|focused| focused != &pane_id);
+            .as_ref()
+            .filter(|focused| {
+                **focused != pane_id
+                    && snapshot.panes.iter().any(|source| {
+                        source.pane_id == **focused
+                            && source.workspace_id == pane.workspace_id
+                            && source.tab_id == pane.tab_id
+                    })
+            })
+            .cloned();
+        let unread_completion = self
+            .navigation_target(&self.active_endpoint_id, &pane.workspace_id)
+            .zip(self.seen_pane_completion(&pane_id));
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Pane {
                 pane_id,
                 workspace_id: pane.workspace_id.clone(),
                 source_pane_id,
                 has_manual_label: pane.label.is_some(),
+                unread_completion,
                 right_click_passthrough: pane.right_click_passthrough,
             },
+            from_sidebar_cursor: false,
             x,
             y,
             highlighted: 0,
@@ -187,6 +269,10 @@ impl ClientShellState {
         let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.take() else {
             return;
         };
+        if menu.from_sidebar_cursor && self.visible_sidebar_cursor().is_none() {
+            self.cancel_navigate(outcome);
+            return;
+        }
         let Some(action) = menu.items().get(index).map(|item| item.action) else {
             outcome.repaint = true;
             return;
@@ -201,6 +287,18 @@ impl ClientShellState {
                 tab_id,
                 workspace_id,
             } => self.activate_tab_context_action(tab_id, workspace_id, action, outcome),
+            ClientContextMenuTarget::Pane {
+                pane_id,
+                unread_completion,
+                ..
+            } if action == ClientContextMenuAction::MarkUnread => {
+                if let Some((_, sequence)) = unread_completion.filter(|(target, _)| {
+                    target.endpoint_id == self.active_endpoint_id
+                        && self.navigation_target_valid(target)
+                }) {
+                    self.mark_pane_unread(&pane_id, sequence);
+                }
+            }
             ClientContextMenuTarget::Pane {
                 pane_id,
                 workspace_id,
@@ -259,6 +357,18 @@ impl ClientShellState {
             }
             ClientContextMenuAction::RemoveWorktree => {
                 self.begin_worktree_action_for(KeybindAction::RemoveWorktree, workspace_id, outcome)
+            }
+            ClientContextMenuAction::MoveWorkspaceUp
+            | ClientContextMenuAction::MoveWorkspaceDown => {
+                let (up, down) = self.worktree_sibling_neighbors(&workspace_id);
+                let sibling = if action == ClientContextMenuAction::MoveWorkspaceUp {
+                    up
+                } else {
+                    down
+                };
+                if let Some(target_id) = sibling.map(str::to_owned) {
+                    self.move_worktree_sibling(workspace_id, &target_id, outcome);
+                }
             }
             ClientContextMenuAction::ToggleGroup => {
                 let key = self.snapshot.as_deref().and_then(|snapshot| {

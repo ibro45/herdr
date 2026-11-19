@@ -15,6 +15,132 @@ fn checkout_path_preview(root: &str, repo: &str, branch: &str) -> String {
 }
 
 impl ClientShellState {
+    fn worktree_siblings(
+        &self,
+        source_id: &str,
+    ) -> Option<(
+        usize,
+        impl DoubleEndedIterator<Item = (usize, &ClientShellWorkspace)> + Clone,
+    )> {
+        let snapshot = self.snapshot.as_deref()?;
+        let source = snapshot
+            .workspaces
+            .iter()
+            .position(|workspace| workspace.workspace_id == source_id)?;
+        let worktree = snapshot.workspaces[source]
+            .worktree
+            .as_ref()
+            .filter(|worktree| worktree.is_linked_worktree)?;
+        if self.group_is_collapsed(&self.active_endpoint_id, &worktree.key)
+            || !snapshot.workspaces.iter().any(|workspace| {
+                workspace
+                    .worktree
+                    .as_ref()
+                    .is_some_and(|parent| parent.key == worktree.key && !parent.is_linked_worktree)
+            })
+        {
+            return None;
+        }
+        let siblings = snapshot
+            .workspaces
+            .iter()
+            .enumerate()
+            .filter(move |(index, workspace)| {
+                *index != source
+                    && workspace.worktree.as_ref().is_some_and(|candidate| {
+                        candidate.key == worktree.key && candidate.is_linked_worktree
+                    })
+            });
+        Some((source, siblings))
+    }
+
+    pub(super) fn worktree_sibling_neighbors(
+        &self,
+        source_id: &str,
+    ) -> (Option<&str>, Option<&str>) {
+        let Some((source, mut siblings)) = self.worktree_siblings(source_id) else {
+            return (None, None);
+        };
+        let up = siblings
+            .clone()
+            .rfind(|(index, _)| *index < source)
+            .map(|(_, workspace)| workspace.workspace_id.as_str());
+        let down = siblings
+            .find(|(index, _)| *index > source)
+            .map(|(_, workspace)| workspace.workspace_id.as_str());
+        (up, down)
+    }
+
+    pub(super) fn worktree_sibling_destination(
+        &self,
+        source_id: &str,
+        target_id: &str,
+    ) -> Option<(usize, bool)> {
+        let (source, mut siblings) = self.worktree_siblings(source_id)?;
+        let (target, _) = siblings.find(|(_, workspace)| workspace.workspace_id == target_id)?;
+        let after = source < target;
+        Some((target + usize::from(after), after))
+    }
+
+    pub(super) fn move_worktree_sibling(
+        &mut self,
+        source_id: String,
+        target_id: &str,
+        outcome: &mut ClientShellInput,
+    ) {
+        use crate::api::schema::{Method, WorkspaceMoveParams};
+
+        if let Some((insert_index, _)) = self.worktree_sibling_destination(&source_id, target_id) {
+            self.push_endpoint_method(
+                Method::WorkspaceMove(WorkspaceMoveParams {
+                    workspace_id: source_id,
+                    insert_index,
+                }),
+                outcome,
+            );
+        }
+    }
+
+    pub(super) fn visible_workspace_block(&self, workspace_id: &str) -> Option<Rect> {
+        let heading = self
+            .hits
+            .workspaces
+            .iter()
+            .find(|hit| {
+                hit.endpoint_id == self.active_endpoint_id && hit.workspace_id == workspace_id
+            })
+            .map(|hit| hit.rect);
+        if !self.hits.unified_spaces {
+            return heading;
+        }
+        let snapshot = self.snapshot.as_deref()?;
+        let pane_ids: HashSet<_> = snapshot
+            .panes
+            .iter()
+            .filter(|pane| pane.workspace_id == workspace_id)
+            .map(|pane| pane.pane_id.as_str())
+            .collect();
+        let tab_ids: HashSet<_> = snapshot
+            .tabs
+            .iter()
+            .filter(|tab| tab.workspace_id == workspace_id)
+            .map(|tab| tab.tab_id.as_str())
+            .collect();
+        let pane_rows = self
+            .hits
+            .agents
+            .iter()
+            .filter(|(_, id)| pane_ids.contains(id.as_str()));
+        let tab_rows = self
+            .hits
+            .space_tabs
+            .iter()
+            .filter(|(_, id)| tab_ids.contains(id.as_str()));
+        pane_rows.chain(tab_rows).fold(heading, |block, (row, _)| {
+            Some(block.map_or(*row, |block| block.union(*row)))
+        })
+    }
+
     fn endpoint_worktree_directory(&self) -> Option<String> {
         self.snapshot
             .as_deref()

@@ -203,6 +203,7 @@ impl ClientShellState {
             selected: None,
             scroll: 0,
             filter: None,
+            group_workspaces: self.config.spaces.unified_tree,
         };
         let rows =
             render::client_navigator_rows(&self.endpoints, &self.active_endpoint_id, &navigator);

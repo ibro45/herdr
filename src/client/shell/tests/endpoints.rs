@@ -2655,6 +2655,45 @@ fn navigator_machine_selection_opens_its_remembered_view() {
 #[test]
 fn navigator_foreign_pane_selection_activates_its_endpoint() {
     let (mut state, endpoint_id) = state_with_remote();
+    let family = |is_linked_worktree| ClientShellWorktree {
+        key: "remote-repo".into(),
+        label: "remote-repo".into(),
+        is_linked_worktree,
+    };
+    let mut remote = snapshot();
+    remote.boot_id = "remote-boot".into();
+    let mut parent = remote.workspaces[0].clone();
+    parent.workspace_id = "ws_2".into();
+    parent.active_tab_id = "tab_2".into();
+    parent.number = 2;
+    parent.worktree = Some(family(false));
+    remote.workspaces[0].focused = false;
+    remote.workspaces[0].worktree = Some(family(true));
+    remote.workspaces.insert(0, parent);
+    let mut parent_tab = remote.tabs[0].clone();
+    parent_tab.tab_id = "tab_2".into();
+    parent_tab.workspace_id = "ws_2".into();
+    remote.tabs[0].focused = false;
+    remote.tabs.push(parent_tab);
+    let mut parent_pane = remote.panes[0].clone();
+    parent_pane.pane_id = "pane_2".into();
+    parent_pane.tab_id = "tab_2".into();
+    parent_pane.workspace_id = "ws_2".into();
+    remote.panes[0].focused = false;
+    remote.panes.push(parent_pane);
+    remote.focused_workspace_id = Some("ws_2".into());
+    remote.focused_tab_id = Some("tab_2".into());
+    remote.focused_pane_id = Some("pane_2".into());
+    state.set_endpoint_snapshot(&endpoint_id, Box::new(remote));
+    state.toggle_collapsed_group(&endpoint_id, "remote-repo".into());
+    state
+        .compose(106, 24)
+        .expect("folded remote workspace family");
+    assert!(state
+        .hits
+        .workspaces
+        .iter()
+        .all(|hit| { hit.endpoint_id != endpoint_id || hit.workspace_id != "ws_1" }));
     state.open_navigator_overlay();
     let selected = {
         let ClientShellOverlay::Navigator(navigator) = state.overlay.as_ref().expect("navigator")

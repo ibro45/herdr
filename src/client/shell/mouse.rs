@@ -3,6 +3,7 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
 const SELECTION_AUTOSCROLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(30);
 const SELECTION_REPAINT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+const WORKSPACE_AUTOSCROLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(80);
 
 impl ClientShellState {
     fn set_sidebar_width_from_column(&mut self, column: u16, outcome: &mut ClientShellInput) {
@@ -349,7 +350,10 @@ impl ClientShellState {
         &mut self,
         now: std::time::Instant,
     ) -> ClientShellInput {
-        let mut outcome = ClientShellInput::default();
+        let mut outcome = ClientShellInput {
+            repaint: self.tick_workspace_drag_autoscroll(now),
+            ..Default::default()
+        };
         if self
             .selection_repaint_deadline
             .is_some_and(|deadline| now >= deadline)
@@ -508,8 +512,139 @@ impl ClientShellState {
         Some(last_index + 1)
     }
 
+    fn worktree_sibling_drop_at(&self, source_id: &str, point: (u16, u16)) -> Option<String> {
+        let target = self.active_endpoint_workspace_at(point).or_else(|| {
+            if !self.hits.unified_spaces {
+                return None;
+            }
+            let snapshot = self.snapshot.as_deref()?;
+            match self.sidebar_child_target_at(point)? {
+                ClientEndpointFocusTarget::Pane(id) => snapshot
+                    .panes
+                    .iter()
+                    .find(|pane| pane.pane_id == id)
+                    .map(|pane| pane.workspace_id.clone()),
+                ClientEndpointFocusTarget::Tab(id) => snapshot
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.tab_id == id)
+                    .map(|tab| tab.workspace_id.clone()),
+                _ => None,
+            }
+        })?;
+        self.worktree_sibling_destination(source_id, &target)?;
+        Some(target)
+    }
+
+    fn next_workspace_drag_scroll(&self, point: (u16, u16)) -> Option<usize> {
+        let body = self.hits.workspace_body;
+        let content_right = if self.hits.workspace_scrollbar.is_empty() {
+            body.right()
+        } else {
+            self.hits.workspace_scrollbar.x
+        };
+        if body.height < 2
+            || !(body.x..content_right).contains(&point.0)
+            || !(body.y.saturating_sub(1)..=body.bottom()).contains(&point.1)
+        {
+            return None;
+        }
+        if point.1 <= body.y && self.workspace_scroll > 0 {
+            Some(self.workspace_scroll - 1)
+        } else if point.1 >= body.bottom().saturating_sub(1)
+            && self.workspace_scroll < self.hits.workspace_max_scroll
+        {
+            Some(self.workspace_scroll + 1)
+        } else {
+            None
+        }
+    }
+
+    fn update_workspace_drag_autoscroll(&mut self, point: (u16, u16)) {
+        if self.next_workspace_drag_scroll(point).is_some() {
+            let scroll =
+                self.workspace_drag_autoscroll
+                    .get_or_insert_with(|| WorkspaceDragAutoscroll {
+                        point,
+                        deadline: std::time::Instant::now() + WORKSPACE_AUTOSCROLL_INTERVAL,
+                        refresh_target: false,
+                    });
+            scroll.point = point;
+        } else {
+            self.workspace_drag_autoscroll = None;
+        }
+    }
+
+    fn tick_workspace_drag_autoscroll(&mut self, now: std::time::Instant) -> bool {
+        let Some(scroll) = self.workspace_drag_autoscroll.as_ref() else {
+            return false;
+        };
+        if now < scroll.deadline {
+            return false;
+        }
+        let point = scroll.point;
+        if self.overlay.is_none()
+            && matches!(
+                self.chrome_drag,
+                Some(ClientChromeDrag::Workspace { .. } | ClientChromeDrag::WorktreeSibling { .. })
+            )
+        {
+            if let Some(next) = self.next_workspace_drag_scroll(point) {
+                self.set_workspace_scroll_from_mouse(next);
+                self.workspace_drag_autoscroll = Some(WorkspaceDragAutoscroll {
+                    point,
+                    deadline: now + WORKSPACE_AUTOSCROLL_INTERVAL,
+                    refresh_target: true,
+                });
+                return true;
+            }
+        }
+        self.workspace_drag_autoscroll = None;
+        false
+    }
+
+    pub(super) fn refresh_scrolled_workspace_drag_target(&mut self) {
+        let Some(scroll) = self.workspace_drag_autoscroll.as_mut() else {
+            return;
+        };
+        if std::mem::take(&mut scroll.refresh_target) {
+            let point = scroll.point;
+            self.update_workspace_drag_target(point);
+        }
+    }
+
+    fn update_workspace_drag_target(&mut self, point: (u16, u16)) {
+        match &self.chrome_drag {
+            Some(ClientChromeDrag::Workspace { .. }) => {
+                let target = self.workspace_drop_target_at(point);
+                if let Some(ClientChromeDrag::Workspace {
+                    target: current, ..
+                }) = self.chrome_drag.as_mut()
+                {
+                    *current = target;
+                }
+            }
+            Some(ClientChromeDrag::WorktreeSibling {
+                source_workspace_id,
+                ..
+            }) => {
+                let target = self.worktree_sibling_drop_at(source_workspace_id, point);
+                if let Some(ClientChromeDrag::WorktreeSibling {
+                    target_workspace_id,
+                    ..
+                }) = self.chrome_drag.as_mut()
+                {
+                    *target_workspace_id = target;
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn workspace_drop_target_at(&self, point: (u16, u16)) -> Option<(Option<String>, u16)> {
         if self.hits.workspace_body.height == 0
+            || !(self.hits.workspace_body.x..self.hits.workspace_body.right()).contains(&point.0)
+            || super::contains(self.hits.workspace_scrollbar, point)
             || point.1 < self.hits.workspace_body.y.saturating_sub(1)
             || point.1 >= self.hits.new_workspace.y
             || self.hits.workspaces.iter().any(|hit| {
@@ -676,6 +811,35 @@ impl ClientShellState {
         }
     }
 
+    fn set_workspace_scroll_from_mouse(&mut self, next: usize) -> bool {
+        if self.workspace_scroll == next {
+            return false;
+        }
+        self.workspace_scroll = next;
+        if self.mode == ClientShellMode::Navigate {
+            if let Some(cursor) = self.sidebar_cursor.as_mut() {
+                cursor.paused_by_scroll = true;
+                self.reveal_navigation_workspace = false;
+            }
+        }
+        true
+    }
+
+    fn sidebar_child_target_at(&self, point: (u16, u16)) -> Option<ClientEndpointFocusTarget> {
+        self.hits
+            .agents
+            .iter()
+            .find(|(rect, _)| super::contains(*rect, point))
+            .map(|(_, id)| ClientEndpointFocusTarget::Pane(id.clone()))
+            .or_else(|| {
+                self.hits
+                    .space_tabs
+                    .iter()
+                    .find(|(rect, _)| super::contains(*rect, point))
+                    .map(|(_, id)| ClientEndpointFocusTarget::Tab(id.clone()))
+            })
+    }
+
     /// Routes mouse input through overlays, shell controls, and pane interactions.
     ///
     /// Hit-test order determines which overlapping control receives the event;
@@ -689,9 +853,7 @@ impl ClientShellState {
             && !self.mobile_layout_active()
             && mouse.kind == MouseEventKind::Down(MouseButton::Left)
         {
-            self.mode = self.copy_or_terminal_mode();
-            self.navigate_workspace_id = None;
-            outcome.repaint = true;
+            self.cancel_navigate(outcome);
         }
         if matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {
             if mouse.kind == MouseEventKind::Down(MouseButton::Left)
@@ -1039,10 +1201,7 @@ impl ClientShellState {
                             *grab_row_offset,
                         );
                         let next = metrics.max_offset_from_bottom.saturating_sub(offset);
-                        if next != self.workspace_scroll {
-                            self.workspace_scroll = next;
-                            outcome.repaint = true;
-                        }
+                        outcome.repaint |= self.set_workspace_scroll_from_mouse(next);
                     }
                     return;
                 }
@@ -1204,14 +1363,11 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
-                Some(ClientChromeDrag::Workspace { .. }) => {
-                    let target = self.workspace_drop_target_at(point);
-                    if let Some(ClientChromeDrag::Workspace {
-                        target: current, ..
-                    }) = self.chrome_drag.as_mut()
-                    {
-                        *current = target;
-                    }
+                Some(
+                    ClientChromeDrag::Workspace { .. } | ClientChromeDrag::WorktreeSibling { .. },
+                ) => {
+                    self.update_workspace_drag_target(point);
+                    self.update_workspace_drag_autoscroll(point);
                     outcome.repaint = true;
                     return;
                 }
@@ -1224,13 +1380,29 @@ impl ClientShellState {
                     .max(mouse.row.abs_diff(press.start_row));
                 if delta >= 1 {
                     let source_workspace_id = press.workspace_id.clone();
+                    let (up, down) = self.worktree_sibling_neighbors(&source_workspace_id);
+                    if press.endpoint_id == self.active_endpoint_id
+                        && (up.is_some() || down.is_some())
+                    {
+                        let target_workspace_id =
+                            self.worktree_sibling_drop_at(&source_workspace_id, point);
+                        self.chrome_drag = Some(ClientChromeDrag::WorktreeSibling {
+                            source_workspace_id,
+                            target_workspace_id,
+                        });
+                        self.update_workspace_drag_autoscroll(point);
+                        outcome.repaint = true;
+                        return;
+                    }
                     let draggable = self.endpoint_workspace_is_draggable(press);
                     if draggable {
-                        if let Some(target) = self.workspace_drop_target_at(point) {
+                        let target = self.workspace_drop_target_at(point);
+                        if target.is_some() || self.next_workspace_drag_scroll(point).is_some() {
                             self.chrome_drag = Some(ClientChromeDrag::Workspace {
                                 source_workspace_id,
-                                target: Some(target),
+                                target,
                             });
+                            self.update_workspace_drag_autoscroll(point);
                             outcome.repaint = true;
                         }
                     }
@@ -1256,6 +1428,7 @@ impl ClientShellState {
             }
         }
         if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
+            self.workspace_drag_autoscroll = None;
             if let Some(drag) = self.chrome_drag.take() {
                 self.workspace_press = None;
                 self.tab_press = None;
@@ -1298,11 +1471,29 @@ impl ClientShellState {
                         target,
                     } => {
                         if let Some((before_workspace_id, _)) = target {
-                            if let Some(method) = self.workspace_move_method(
-                                &source_workspace_id,
-                                before_workspace_id.as_deref(),
-                            ) {
-                                self.push_endpoint_method(method, outcome);
+                            let current = self.workspace_drop_target_at(point);
+                            if current.is_some_and(|(before, _)| before == before_workspace_id) {
+                                if let Some(method) = self.workspace_move_method(
+                                    &source_workspace_id,
+                                    before_workspace_id.as_deref(),
+                                ) {
+                                    self.push_endpoint_method(method, outcome);
+                                }
+                            }
+                        }
+                        outcome.repaint = true;
+                    }
+                    ClientChromeDrag::WorktreeSibling {
+                        source_workspace_id,
+                        target_workspace_id,
+                    } => {
+                        if let Some(target) = target_workspace_id {
+                            if self
+                                .worktree_sibling_drop_at(&source_workspace_id, point)
+                                .as_deref()
+                                == Some(&target)
+                            {
+                                self.move_worktree_sibling(source_workspace_id, &target, outcome);
                             }
                         }
                         outcome.repaint = true;
@@ -1376,8 +1567,11 @@ impl ClientShellState {
                             && hit.endpoint_id == press.endpoint_id
                             && super::contains(hit.rect, point)
                     }) {
-                        self.toggle_space_fold(press.workspace_id);
-                        outcome.repaint = true;
+                        self.activate_sidebar_target(
+                            press.endpoint_id,
+                            ClientEndpointFocusTarget::Workspace(press.workspace_id),
+                            outcome,
+                        );
                     }
                 } else {
                     self.finish_endpoint_workspace_press(press, outcome);
@@ -1850,18 +2044,17 @@ impl ClientShellState {
                     .then(|| self.active_endpoint_workspace_at(point))
                     .flatten();
                 if let Some(workspace_id) = workspace_id {
-                    self.open_workspace_context_menu(workspace_id, mouse.column, mouse.row);
+                    self.open_sidebar_context_menu(
+                        ClientEndpointFocusTarget::Workspace(workspace_id),
+                        mouse.column,
+                        mouse.row,
+                    );
                     outcome.repaint = true;
                     return;
                 }
                 if self.hits.unified_spaces {
-                    let row = self
-                        .hits
-                        .agents
-                        .iter()
-                        .find(|(rect, _)| super::contains(*rect, point));
-                    if let Some((_, pane_id)) = row {
-                        self.open_pane_context_menu(pane_id.clone(), mouse.column, mouse.row);
+                    if let Some(target) = self.sidebar_child_target_at(point) {
+                        self.open_sidebar_context_menu(target, mouse.column, mouse.row);
                         outcome.repaint = true;
                         return;
                     }
@@ -1937,20 +2130,14 @@ impl ClientShellState {
             }
             MouseEventKind::ScrollUp if super::contains(self.hits.workspace_body, point) => {
                 let next = self.workspace_scroll.saturating_sub(1);
-                if next != self.workspace_scroll {
-                    self.workspace_scroll = next;
-                    outcome.repaint = true;
-                }
+                outcome.repaint |= self.set_workspace_scroll_from_mouse(next);
             }
             MouseEventKind::ScrollDown if super::contains(self.hits.workspace_body, point) => {
                 let next = self
                     .workspace_scroll
                     .saturating_add(1)
                     .min(self.hits.workspace_max_scroll);
-                if next != self.workspace_scroll {
-                    self.workspace_scroll = next;
-                    outcome.repaint = true;
-                }
+                outcome.repaint |= self.set_workspace_scroll_from_mouse(next);
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 if self.selection.take().is_some() {
@@ -2013,10 +2200,7 @@ impl ClientShellState {
                                 mouse.row,
                             );
                             let next = metrics.max_offset_from_bottom.saturating_sub(offset);
-                            if next != self.workspace_scroll {
-                                self.workspace_scroll = next;
-                                outcome.repaint = true;
-                            }
+                            outcome.repaint |= self.set_workspace_scroll_from_mouse(next);
                         }
                     }
                     return;
@@ -2111,19 +2295,15 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
-                if let Some((_, tab_id)) = self
-                    .hits
-                    .space_tabs
-                    .iter()
-                    .find(|(rect, _)| super::contains(*rect, point))
-                {
-                    self.push_endpoint_method(
-                        crate::api::schema::Method::TabFocus(crate::api::schema::TabTarget {
-                            tab_id: tab_id.clone(),
-                        }),
-                        outcome,
-                    );
-                    return;
+                if self.hits.unified_spaces {
+                    if let Some(target) = self.sidebar_child_target_at(point) {
+                        self.activate_sidebar_target(
+                            self.active_endpoint_id.clone(),
+                            target,
+                            outcome,
+                        );
+                        return;
+                    }
                 }
                 let group_toggle = self.hits.workspaces.iter().find_map(|hit| {
                     let (rect, key) = hit.group_toggle.as_ref()?;

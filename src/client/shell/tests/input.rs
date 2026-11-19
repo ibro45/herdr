@@ -1005,6 +1005,311 @@ fn plain_text_after_the_prefix_runs_the_prefix_binding_on_a_report_all_host() {
 }
 
 #[test]
+fn sidebar_cursor_does_not_focus_or_acknowledge() {
+    let mut config = Config::default();
+    config.keys.workspace_picker = crate::config::BindingConfig::one("prefix+u");
+    config.ui.sidebar.spaces.unified_tree = true;
+    config.ui.sidebar.spaces.show_other_panes = true;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut initial = snapshot();
+    let mut second_pane = initial.panes[0].clone();
+    second_pane.pane_id = "pane_2".into();
+    second_pane.focused = false;
+    initial.panes.push(second_pane);
+    initial.agents.push(ClientShellAgent {
+        pane_id: "pane_2".into(),
+        workspace_id: "ws_1".into(),
+        tab_id: "tab_1".into(),
+        name: None,
+        display_agent: None,
+        agent: Some("pi".into()),
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status: AgentStatus::Working,
+        state_change_seq: 1,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: false,
+    });
+    state.set_snapshot(Box::new(initial.clone()));
+    initial.agents[0].agent_status = AgentStatus::Done;
+    initial.agents[0].state_change_seq = 2;
+    initial.revision = 2;
+    state.set_snapshot(Box::new(initial.clone()));
+    let mut pane_surface = surface();
+    pane_surface.projection_revision = initial.revision;
+    state.set_pane_surface(pane_surface);
+    state.compose(106, 24).expect("unified sidebar");
+
+    let key = |state: &mut ClientShellState, code| {
+        state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+            code,
+            KeyModifiers::empty(),
+        ))])
+    };
+    let preview = [
+        state.handle_input_bytes(b"\x02u"),
+        key(&mut state, KeyCode::Down),
+        key(&mut state, KeyCode::Down),
+    ];
+    let buffer = state.compose(106, 24).unwrap().to_ratatui_buffer().unwrap();
+    let focused = state
+        .hits
+        .agents
+        .iter()
+        .find(|(_, id)| id == "pane_1")
+        .unwrap()
+        .0;
+    let cursor = state
+        .hits
+        .agents
+        .iter()
+        .find(|(_, id)| id == "pane_2")
+        .unwrap()
+        .0;
+    assert_eq!(buffer[(focused.x, focused.y)].symbol(), "▌");
+    assert!(buffer[(cursor.x, cursor.y)]
+        .modifier
+        .contains(Modifier::UNDERLINED));
+    for action in preview.into_iter().chain([key(&mut state, KeyCode::Esc)]) {
+        assert!(action.actions.is_empty());
+        assert!(action.requests.is_empty());
+    }
+    assert_eq!(state.focused_pane_id().as_deref(), Some("pane_1"));
+    assert_eq!(
+        state.snapshot.as_ref().unwrap().agents[0].agent_status,
+        AgentStatus::Done
+    );
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+
+    state.handle_input_bytes(b"\x02u");
+    let fold = key(&mut state, KeyCode::Enter);
+    assert!(fold
+        .actions
+        .iter()
+        .all(|action| !matches!(action, ClientShellAction::Endpoint { .. })));
+    state.compose(106, 24).expect("folded sidebar");
+    assert!(state.hits.agents.is_empty());
+    key(&mut state, KeyCode::Right);
+    state.compose(106, 24).expect("expanded sidebar");
+    assert_eq!(state.hits.agents.len(), 2);
+    key(&mut state, KeyCode::Down);
+    key(&mut state, KeyCode::Down);
+    let activate = key(&mut state, KeyCode::Enter);
+    assert!(matches!(
+        activate.actions.as_slice(),
+        [ClientShellAction::Endpoint { request, .. }]
+            if matches!(&request.method, crate::api::schema::Method::PaneFocus(target) if target.pane_id == "pane_2")
+    ));
+
+    state.handle_input_bytes(b"\x02u");
+    key(&mut state, KeyCode::Down);
+    key(&mut state, KeyCode::Down);
+    initial.panes.pop();
+    initial.agents.clear();
+    initial.revision += 1;
+    state.set_snapshot(Box::new(initial));
+    let stale = key(&mut state, KeyCode::Enter);
+    assert!(stale.actions.is_empty());
+    assert!(stale.requests.is_empty());
+    assert_eq!(state.focused_pane_id().as_deref(), Some("pane_1"));
+}
+
+#[test]
+fn sidebar_context_menu_uses_the_visible_row_target() {
+    let mut config = ClientShellConfig::from_config(&Config::default());
+    config.spaces.unified_tree = true;
+    config.spaces.show_other_panes = true;
+    let mut state = ClientShellState::new(config);
+    let mut initial = snapshot();
+    for number in 2..=3 {
+        let mut tab = initial.tabs[0].clone();
+        tab.tab_id = format!("tab_{number}");
+        tab.number = number;
+        tab.focused = false;
+        initial.tabs.push(tab);
+    }
+    let mut second_pane = initial.panes[0].clone();
+    second_pane.pane_id = "pane_2".into();
+    second_pane.tab_id = "tab_2".into();
+    second_pane.focused = false;
+    initial.panes.push(second_pane);
+    state.set_snapshot(Box::new(initial));
+    state.set_pane_surface(surface());
+    state.compose(106, 24).expect("unified sidebar");
+
+    let fallback = state.hits.space_tabs[0].0;
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Right),
+        column: fallback.x,
+        row: fallback.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    assert!(matches!(
+        state.overlay.as_ref(),
+        Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::Tab { tab_id, .. },
+            ..
+        })) if tab_id == "tab_3"
+    ));
+    state.handle_input_bytes(b"\x1b");
+
+    state.handle_input_bytes(b"\x02w\x1b[B\x1b[B");
+    state.compose(106, 24).expect("sidebar cursor");
+    let open = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        KeyCode::F(10),
+        KeyModifiers::SHIFT,
+    ))]);
+    assert!(open.actions.is_empty());
+    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
+        panic!("expected a pane menu");
+    };
+    assert!(
+        matches!(&menu.target, ClientContextMenuTarget::Pane { pane_id, .. } if pane_id == "pane_2")
+    );
+    assert!(menu
+        .items()
+        .iter()
+        .all(|item| item.action != ClientContextMenuAction::SwapWithFocusedPane));
+    assert!(menu
+        .items()
+        .iter()
+        .any(|item| item.action == ClientContextMenuAction::RenamePane));
+}
+
+#[test]
+fn sidebar_cursor_recovers_after_manual_workspace_scroll() {
+    let mut config = ClientShellConfig::from_config(&Config::default());
+    config.spaces.unified_tree = true;
+    config.spaces.show_other_panes = true;
+    let mut state = ClientShellState::new(config);
+    let mut initial = snapshot();
+    for number in 2..=24 {
+        let mut pane = initial.panes[0].clone();
+        pane.pane_id = format!("pane_{number}");
+        pane.focused = false;
+        initial.panes.push(pane);
+    }
+    state.set_snapshot(Box::new(initial));
+    state.set_pane_surface(surface());
+    state.compose(106, 15).expect("scrollable unified sidebar");
+    state.handle_input_bytes(b"\x02w\x1b[B");
+    state.compose(106, 15).expect("initial keyboard cursor");
+    assert!(state.hits.workspace_max_scroll > 3);
+    assert!(state
+        .hits
+        .agents
+        .iter()
+        .any(|(_, pane_id)| pane_id == "pane_1"));
+
+    let body = state.hits.workspace_body;
+    let scroll = |state: &mut ClientShellState, kind| {
+        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind,
+            column: body.x,
+            row: body.y,
+            modifiers: KeyModifiers::empty(),
+        })])
+    };
+    assert!(!scroll(&mut state, MouseEventKind::ScrollUp).repaint);
+    state.handle_input_bytes(b"\x1b[21;2~");
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::ContextMenu(_))
+    ));
+    state.handle_input_bytes(b"\x1b");
+    state
+        .compose(106, 15)
+        .expect("keyboard cursor after closing menu");
+    for _ in 0..3 {
+        assert!(scroll(&mut state, MouseEventKind::ScrollDown).repaint);
+    }
+    state.compose(106, 15).expect("scrolled sidebar");
+    assert!(state
+        .hits
+        .agents
+        .iter()
+        .all(|(_, pane_id)| pane_id != "pane_1"));
+    let first_visible_pane = state.hits.agents[0].1.clone();
+
+    state.handle_input_bytes(b"\x1b[21;2~");
+    assert!(
+        state.overlay.is_none(),
+        "menu must not open for a scrolled-out row"
+    );
+    assert!(state.handle_input_bytes(b"\r").actions.is_empty());
+    assert_eq!(state.focused_pane_id().as_deref(), Some("pane_1"));
+
+    assert!(state.handle_input_bytes(b"\x1b[B").repaint);
+    let activate = state.handle_input_bytes(b"\r");
+    assert!(matches!(activate.actions.as_slice(),
+        [ClientShellAction::Endpoint { request, .. }]
+            if matches!(&request.method, crate::api::schema::Method::PaneFocus(target)
+                if target.pane_id == first_visible_pane)
+    ));
+}
+
+#[test]
+fn sidebar_cursor_restarts_at_focused_space_after_endpoint_change() {
+    for (boot_id, generation) in [("boot-2", 1), ("boot-1", 2)] {
+        let mut config = ClientShellConfig::from_config(&Config::default());
+        config.spaces.unified_tree = true;
+        config.spaces.show_other_panes = true;
+        let mut state = ClientShellState::new(config);
+        let initial = snapshot();
+        state.set_endpoint_snapshot_for_generation(
+            &ClientEndpointId::Local,
+            1,
+            Box::new(initial.clone()),
+        );
+        state.set_pane_surface(surface());
+        state.compose(106, 15).expect("initial sidebar");
+        state.handle_input_bytes(b"\x02w\x1b[B");
+
+        let mut next = initial;
+        next.boot_id = boot_id.into();
+        next.revision = 2;
+        next.workspaces[0].focused = false;
+        for number in 2..=3 {
+            let mut workspace = next.workspaces[0].clone();
+            workspace.workspace_id = format!("ws_{number}");
+            workspace.number = number;
+            workspace.focused = number == 2;
+            next.workspaces.push(workspace);
+        }
+        next.focused_workspace_id = Some("ws_2".into());
+        next.tabs[0].workspace_id = "ws_2".into();
+        next.panes[0].workspace_id = "ws_2".into();
+        state.set_endpoint_snapshot_for_generation(
+            &ClientEndpointId::Local,
+            generation,
+            Box::new(next),
+        );
+        let mut replacement_surface = surface();
+        replacement_surface.boot_id = boot_id.into();
+        replacement_surface.projection_revision = 2;
+        state.set_pane_surface(replacement_surface);
+
+        assert!(state.handle_input_bytes(b"\r").actions.is_empty());
+        assert!(state.handle_input_bytes(b"\x1b[B").repaint);
+        let buffer = state.compose(106, 15).unwrap().to_ratatui_buffer().unwrap();
+        let focused_space = state
+            .hits
+            .workspaces
+            .iter()
+            .find(|hit| hit.workspace_id == "ws_2")
+            .unwrap();
+        assert!(
+            buffer[(focused_space.rect.x, focused_space.rect.y)]
+                .modifier
+                .contains(Modifier::UNDERLINED),
+            "boot={boot_id}, generation={generation}"
+        );
+    }
+}
+
+#[test]
 fn plain_text_in_navigate_mode_runs_the_navigate_binding_on_a_report_all_host() {
     let mut snapshot = snapshot();
     let mut second = snapshot.workspaces[0].clone();

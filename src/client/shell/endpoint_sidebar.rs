@@ -22,28 +22,62 @@ pub(super) fn render_collapsed(
     let palette = &config.palette;
     super::render::render_sidebar_background(buffer, area, palette);
     let (workspace_area, divider_y, detail_area) = super::sidebar::collapsed_sidebar_sections(area);
+    let empty_collapsed_groups = HashSet::new();
+    let grouped_entries = if config.spaces.unified_tree {
+        hits.workspace_body = workspace_area;
+        state
+            .endpoints
+            .iter()
+            .map(|endpoint| {
+                endpoint
+                    .snapshot
+                    .as_deref()
+                    .filter(|_| !state.collapsed_endpoints.contains(&endpoint.endpoint_id))
+                    .map(|snapshot| {
+                        let groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
+                            .unwrap_or(&empty_collapsed_groups);
+                        super::sidebar::workspace_entries(snapshot, groups)
+                    })
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let mut total_rows = 0usize;
     let mut selected_row = None;
     let reveal = std::mem::take(state.reveal_navigation_workspace);
-    for endpoint in state.endpoints {
+    let reveal_focus = config.spaces.unified_tree && std::mem::take(state.reveal_focused_workspace);
+    for (index, endpoint) in state.endpoints.iter().enumerate() {
         total_rows += 1;
         if state.collapsed_endpoints.contains(&endpoint.endpoint_id) {
             continue;
         }
         if let Some(snapshot) = endpoint.snapshot.as_deref() {
-            if reveal {
-                if let Some(target) = state
-                    .selected_workspace_id
-                    .filter(|target| target.endpoint_id == endpoint.endpoint_id)
-                {
-                    selected_row = snapshot
+            let entries = grouped_entries.get(index);
+            let selected = state
+                .selected_workspace_id
+                .filter(|target| reveal && target.endpoint_id == endpoint.endpoint_id)
+                .map(|target| target.workspace_id.as_str());
+            let focused = (reveal_focus && &endpoint.endpoint_id == state.active_endpoint_id)
+                .then_some(snapshot.focused_workspace_id.as_deref())
+                .flatten();
+            if let Some(id) = selected.or(focused) {
+                let position = if let Some(entries) = entries {
+                    entries
+                        .iter()
+                        .position(|entry| snapshot.workspaces[entry.index].workspace_id == id)
+                } else {
+                    snapshot
                         .workspaces
                         .iter()
-                        .position(|workspace| workspace.workspace_id == target.workspace_id)
-                        .map(|index| total_rows + index);
+                        .position(|workspace| workspace.workspace_id == id)
+                };
+                if selected.is_some() || selected_row.is_none() {
+                    selected_row = position.map(|index| total_rows + index);
                 }
             }
-            total_rows += snapshot.workspaces.len();
+            total_rows += entries.map_or(snapshot.workspaces.len(), Vec::len);
         }
     }
     let height = usize::from(workspace_area.height);
@@ -121,7 +155,11 @@ pub(super) fn render_collapsed(
         let Some(snapshot) = endpoint.snapshot.as_deref() else {
             continue;
         };
-        for workspace in &snapshot.workspaces {
+        let entries = grouped_entries.get(index);
+        let count = entries.map_or(snapshot.workspaces.len(), Vec::len);
+        let groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
+            .unwrap_or(&empty_collapsed_groups);
+        for position in 0..count {
             if skip > 0 {
                 skip -= 1;
                 continue;
@@ -129,6 +167,9 @@ pub(super) fn render_collapsed(
             if y >= workspace_area.bottom() {
                 break;
             }
+            let workspace =
+                &snapshot.workspaces[entries.map_or(position, |entries| entries[position].index)];
+            let number = entries.map_or(workspace.number, |entries| entries[position].number);
             let rect = Rect::new(workspace_area.x, y, workspace_area.width, 1);
             let focused = active && workspace.focused;
             let selected = state.selected_workspace_id.is_some_and(|target| {
@@ -151,12 +192,17 @@ pub(super) fn render_collapsed(
                 );
             }
             let stale = endpoint.status != ClientEndpointStatus::Online;
-            let number = format!(" {}", workspace.number);
+            let number = format!(" {number}");
             let number_width = super::render::display_width(&number).min(rect.width);
             let dim = if stale {
                 Modifier::DIM
             } else {
                 Modifier::empty()
+            };
+            let status = if config.spaces.unified_tree {
+                super::sidebar::displayed_workspace_status(snapshot, workspace, groups)
+            } else {
+                workspace.agent_status
             };
             put_text(
                 buffer,
@@ -177,12 +223,12 @@ pub(super) fn render_collapsed(
                 rect.x.saturating_add(number_width),
                 rect.y,
                 rect.width.saturating_sub(number_width),
-                status_icon(workspace.agent_status, config.status_indicators),
+                status_icon(status, config.status_indicators),
                 Style::default()
                     .fg(if stale {
                         palette.overlay0
                     } else {
-                        status_color(workspace.agent_status, palette)
+                        status_color(status, palette)
                     })
                     .add_modifier(dim),
             );

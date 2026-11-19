@@ -37,9 +37,24 @@ impl ClientShellState {
     }
 
     pub(super) fn persist_chrome_preferences(&mut self, outcome: &mut ClientShellInput) {
-        let Some(path) = self.config.preferences_path.as_deref() else {
-            return;
+        if self.store_chrome_preferences() {
+            outcome.repaint = true;
+        }
+    }
+
+    /// Writes chrome preferences, reporting failure as an endpoint error. Returns
+    /// whether an error was raised.
+    pub(super) fn store_chrome_preferences(&mut self) -> bool {
+        let Some(path) = self.config.preferences_path.clone() else {
+            return false;
         };
+        let mut space_folds = self
+            .space_folds
+            .values()
+            .filter(|saved| !saved.workspace_ids.is_empty())
+            .cloned()
+            .collect::<Vec<_>>();
+        space_folds.sort_by(|left, right| left.endpoint.cmp(&right.endpoint));
         let mut collapsed_groups = self.collapsed_groups.iter().cloned().collect::<Vec<_>>();
         collapsed_groups.sort();
         let mut remote_collapsed_groups = self
@@ -71,11 +86,13 @@ impl ClientShellState {
                 .then_some(self.config.agent_panel_sort),
             collapsed_groups,
             remote_collapsed_groups,
+            space_folds,
         };
-        if let Err(error) = preferences::store(path, preferences) {
+        if let Err(error) = preferences::store(&path, preferences) {
             self.set_endpoint_error(error);
-            outcome.repaint = true;
+            return true;
         }
+        false
     }
 
     pub(crate) fn reload_client_config(&mut self) {

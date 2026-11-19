@@ -33,6 +33,7 @@ pub(super) fn render_mode_bar(
     pane_area: Rect,
     mode: ClientShellMode,
     copy_mode: Option<&ClientCopyModeState>,
+    sidebar_cursor: bool,
     endpoint_error: Option<&str>,
     update_available: bool,
     keybinds: &LiveKeybindConfig,
@@ -95,6 +96,18 @@ pub(super) fn render_mode_bar(
                     (" workspace nav  ".to_owned(), base),
                     (prefix_rhs(&keybinds.keybinds.help), key),
                     (" keybinds".to_owned(), base),
+                ]);
+            }
+            ClientShellMode::Navigate if sidebar_cursor => {
+                segments.extend([
+                    (" NAVIGATE ".to_owned(), mode_style),
+                    (" esc back  ".to_owned(), base),
+                    ("↑/↓".to_owned(), key),
+                    (" browse  ".to_owned(), base),
+                    ("←/→".to_owned(), key),
+                    (" fold/expand  ".to_owned(), base),
+                    ("enter".to_owned(), key),
+                    (" select".to_owned(), base),
                 ]);
             }
             ClientShellMode::Navigate => {
@@ -245,10 +258,10 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) sidebar_collapsed: bool,
     pub(super) sidebar_section_split: f32,
     pub(super) tab_drag_insert_index: Option<usize>,
+    pub(super) sidebar_cursor: Option<&'a super::sidebar_navigation::SidebarCursor>,
     pub(super) selected_workspace_id: Option<&'a WorkspaceNavigationTarget>,
     pub(super) reveal_navigation_workspace: &'a mut bool,
     pub(super) dragged_workspace_id: Option<&'a str>,
-    pub(super) workspace_drop_indicator_row: Option<u16>,
 }
 
 pub(super) fn render_shell(
@@ -294,9 +307,7 @@ pub(super) fn render_shell(
                 layout.sidebar,
                 snapshot,
                 config,
-                state
-                    .selected_workspace_id
-                    .map(|target| target.workspace_id.as_str()),
+                &mut state,
                 &mut hits,
             );
         } else {

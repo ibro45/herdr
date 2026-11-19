@@ -72,6 +72,256 @@ fn workspace_rect(state: &ClientShellState, endpoint: &ClientEndpointId, workspa
 }
 
 #[test]
+fn workspace_jumps_follow_group_order_through_folds() {
+    use crate::api::schema::Method;
+    use crate::config::BindingConfig;
+
+    for compact in [false, true] {
+        let mut config = Config::default();
+        config.ui.sidebar.spaces.unified_tree = true;
+        config.keys.switch_workspace = BindingConfig::one("ctrl+1..9");
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+        let mut projection = grouped_workspaces();
+        let mut second_tab = projection.tabs[0].clone();
+        second_tab.tab_id = "tab_2".into();
+        second_tab.number = 2;
+        second_tab.focused = false;
+        projection.tabs.push(second_tab);
+        state.set_snapshot(Box::new(projection));
+        state.set_pane_surface(surface());
+        state.sidebar_collapsed = compact;
+
+        state.toggle_collapsed_group(&ClientEndpointId::Local, "repo".into());
+        for folded in [true, false] {
+            if !folded {
+                state.toggle_collapsed_group(&ClientEndpointId::Local, "repo".into());
+            }
+            let buffer = state.compose(100, 28).unwrap().to_ratatui_buffer().unwrap();
+            for (digit, workspace_id) in [('2', "ws_3"), ('3', "ws_2")] {
+                let direct = state.handle_raw_events(vec![RawInputEvent::Key(
+                    crate::input::TerminalKey::new(KeyCode::Char(digit), KeyModifiers::CONTROL),
+                )]);
+                assert!(
+                    matches!(
+                        direct.actions.as_slice(),
+                        [ClientShellAction::Endpoint { endpoint_id: ClientEndpointId::Local, request, .. }]
+                            if matches!(&request.method, Method::WorkspaceFocus(target)
+                                if target.workspace_id == workspace_id)
+                    ),
+                    "compact={compact}, folded={folded}, digit={digit}: {:?}",
+                    direct.actions
+                );
+
+                enter_navigation(&mut state);
+                let jump = state.handle_input_bytes(&[digit as u8]);
+                assert!(
+                    matches!(
+                        jump.actions.as_slice(),
+                        [ClientShellAction::Endpoint { request, .. }]
+                            if matches!(&request.method, Method::WorkspaceFocus(target)
+                                if target.workspace_id == workspace_id)
+                    ),
+                    "navigate compact={compact}, folded={folded}, digit={digit}: {:?}",
+                    jump.actions
+                );
+            }
+
+            let local = &ClientEndpointId::Local;
+            let a = workspace_rect(&state, local, "ws_1");
+            let b = workspace_rect(&state, local, "ws_2");
+            if compact {
+                assert_eq!(buffer[(b.x, b.y)].symbol(), "3");
+            }
+            if folded {
+                assert!(!state
+                    .hits
+                    .workspaces
+                    .iter()
+                    .any(|hit| hit.workspace_id == "ws_3"));
+            } else {
+                let a1 = workspace_rect(&state, local, "ws_3");
+                assert!(a.y < a1.y && a1.y < b.y);
+                if compact {
+                    assert_eq!(buffer[(a1.x, a1.y)].symbol(), "2");
+                }
+            }
+            if compact {
+                let mut actions = Vec::new();
+                for kind in [
+                    MouseEventKind::Down(MouseButton::Left),
+                    MouseEventKind::Up(MouseButton::Left),
+                ] {
+                    actions.extend(
+                        state
+                            .handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+                                kind,
+                                column: b.x,
+                                row: b.y,
+                                modifiers: KeyModifiers::empty(),
+                            })])
+                            .actions,
+                    );
+                }
+                assert!(
+                    matches!(
+                        actions.as_slice(),
+                        [ClientShellAction::Endpoint { request, .. }]
+                            if matches!(&request.method, Method::WorkspaceFocus(target)
+                                if target.workspace_id == "ws_2")
+                    ),
+                    "{actions:?}"
+                );
+            }
+        }
+
+        preview_key(&mut state, &[0x02]);
+        let tab_jump = state.handle_input_bytes(b"2");
+        assert!(matches!(
+            tab_jump.actions.as_slice(),
+            [ClientShellAction::Endpoint { request, .. }]
+                if matches!(&request.method, Method::TabFocus(target) if target.tab_id == "tab_2")
+        ));
+    }
+}
+
+#[test]
+fn unfiltered_go_to_groups_workspaces_and_includes_folded_targets() {
+    let (mut state, remote) = navigation_state(grouped_workspaces());
+    state.config.spaces.unified_tree = true;
+    for endpoint in [&ClientEndpointId::Local, &remote] {
+        state.toggle_collapsed_group(endpoint, "repo".into());
+    }
+    state.open_navigator_overlay();
+    let Some(ClientShellOverlay::Navigator(navigator)) = state.overlay.as_mut() else {
+        panic!("expected Go To to open");
+    };
+    let workspace_ids = |navigator: &ClientNavigatorOverlay| {
+        render::client_navigator_rows(&state.endpoints, &state.active_endpoint_id, navigator)
+            .into_iter()
+            .filter_map(|row| match row.target {
+                ClientNavigatorTarget::Workspace {
+                    endpoint_id,
+                    workspace_id,
+                } => Some((endpoint_id, workspace_id)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = |ids: [&str; 3]| {
+        [&ClientEndpointId::Local, &remote]
+            .into_iter()
+            .flat_map(|endpoint| ids.map(|id| (endpoint.clone(), id.to_owned())))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(workspace_ids(navigator), expected(["ws_1", "ws_3", "ws_2"]));
+    navigator.query.insert("client-shell");
+    assert_eq!(workspace_ids(navigator), expected(["ws_1", "ws_2", "ws_3"]));
+}
+
+#[test]
+fn next_needs_input_uses_grouped_order_on_the_active_endpoint() {
+    use crate::api::schema::Method;
+
+    let config: Config = toml::from_str("[keys]\nnext_needs_input = \"ctrl+alt+n\"\n").unwrap();
+    let (mut state, remote) = state_with_remote();
+    state.config.keybinds = ClientShellConfig::from_config(&config).keybinds;
+    state.config.spaces.unified_tree = true;
+    let mut local = grouped_workspaces();
+    local.tabs.clear();
+    local.panes.clear();
+    for (number, status) in [
+        (1, AgentStatus::Blocked),
+        (2, AgentStatus::Blocked),
+        (3, AgentStatus::Working),
+    ] {
+        let fixture = snapshot();
+        let workspace_id = format!("ws_{number}");
+        let tab_id = format!("tab_{number}");
+        let pane_id = format!("pane_{number}");
+        local.workspaces[number - 1]
+            .active_tab_id
+            .clone_from(&tab_id);
+        let mut tab = fixture.tabs[0].clone();
+        tab.tab_id.clone_from(&tab_id);
+        tab.workspace_id.clone_from(&workspace_id);
+        local.tabs.push(tab);
+        let mut pane = fixture.panes[0].clone();
+        pane.pane_id.clone_from(&pane_id);
+        pane.tab_id.clone_from(&tab_id);
+        pane.workspace_id.clone_from(&workspace_id);
+        local.panes.push(pane);
+        let mut agent = agent(&pane_id, status, 1);
+        agent.pane_id = pane_id;
+        agent.tab_id = tab_id;
+        agent.workspace_id = workspace_id;
+        local.agents.push(agent);
+    }
+    let mut foreign = local.clone();
+    foreign.boot_id = "remote-boot".into();
+    state.set_endpoint_snapshot(&remote, Box::new(foreign));
+    let focus = |local: &mut ClientShellSnapshot, number| {
+        local.revision += 1;
+        local.focused_workspace_id = Some(format!("ws_{number}"));
+        local.focused_tab_id = Some(format!("tab_{number}"));
+        local.focused_pane_id = Some(format!("pane_{number}"));
+        for (index, workspace) in local.workspaces.iter_mut().enumerate() {
+            workspace.focused = index + 1 == number;
+            local.tabs[index].focused = workspace.focused;
+            local.panes[index].focused = workspace.focused;
+            local.agents[index].focused = workspace.focused;
+        }
+    };
+    focus(&mut local, 3);
+    state.set_snapshot(Box::new(local.clone()));
+    local.revision += 1;
+    local.agents[2].agent_status = AgentStatus::Idle;
+    local.agents[2].state_change_seq += 1;
+    state.set_snapshot(Box::new(local.clone()));
+    assert_eq!(
+        state.snapshot.as_ref().unwrap().agents[2].agent_status,
+        AgentStatus::Done
+    );
+    state.toggle_space_fold("ws_2".into());
+    let next_blocked = |state: &mut ClientShellState| {
+        state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+            KeyCode::Char('n'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ))])
+    };
+    let pane_target = |outcome: ClientShellInput, pane_id: &str| {
+        assert!(
+            matches!(
+                outcome.actions.as_slice(),
+                [ClientShellAction::Endpoint { endpoint_id: ClientEndpointId::Local, request, .. }]
+                    if matches!(&request.method, Method::PaneFocus(target) if target.pane_id == pane_id)
+            ) || matches!(
+                outcome.actions.as_slice(),
+                [ClientShellAction::ActivateEndpoint {
+                    endpoint_id: ClientEndpointId::Local,
+                    target: Some(ClientEndpointFocusTarget::Pane(target)),
+                }] if target == pane_id
+            ),
+            "expected {pane_id}, got {:?}",
+            outcome.actions
+        );
+    };
+    pane_target(next_blocked(&mut state), "pane_2");
+    focus(&mut local, 2);
+    state.set_snapshot(Box::new(local.clone()));
+    let mut last_pane = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::LastPane),
+        &mut last_pane,
+    );
+    pane_target(last_pane, "pane_3");
+    pane_target(next_blocked(&mut state), "pane_1");
+    local.revision += 1;
+    local.agents.clear();
+    state.set_snapshot(Box::new(local));
+    assert!(next_blocked(&mut state).actions.is_empty());
+}
+
+#[test]
 fn local_navigation_highlight_stays_visible_with_terminal_theme() {
     use ratatui::style::Color;
 
@@ -1025,4 +1275,104 @@ fn kitty_ctrl_bracket_cancels_a_blocked_foreign_preview() {
 
     assert_ne!(state.mode, ClientShellMode::Navigate);
     assert!(state.navigate_workspace_id.is_none());
+}
+
+#[test]
+fn last_pane_returns_after_cross_workspace_or_tab_focus() {
+    use crate::api::schema::Method;
+
+    for via_tab in [false, true] {
+        let mut config = Config::default();
+        config.keys.last_pane = crate::config::BindingConfig::one("prefix+u");
+        config.ui.sidebar.spaces.unified_tree = true;
+        config.ui.sidebar.spaces.show_other_panes = true;
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+        let mut initial = workspaces(if via_tab { 1 } else { 2 });
+        let workspace_id = if via_tab { "ws_1" } else { "ws_2" };
+        let mut second_tab = initial.tabs[0].clone();
+        second_tab.workspace_id = workspace_id.into();
+        second_tab.tab_id = "tab_2".into();
+        second_tab.number = if via_tab { 2 } else { 1 };
+        second_tab.focused = false;
+        initial.tabs.push(second_tab);
+        if !via_tab {
+            initial.workspaces[1].active_tab_id = "tab_2".into();
+        }
+        let mut second_pane = initial.panes[0].clone();
+        second_pane.workspace_id = workspace_id.into();
+        second_pane.tab_id = "tab_2".into();
+        second_pane.pane_id = "pane_2".into();
+        second_pane.focused = false;
+        initial.panes.push(second_pane);
+        state.set_snapshot(Box::new(initial.clone()));
+        state.set_pane_surface(surface());
+        state.compose(106, 24).expect("unified sidebar");
+
+        let focus = if via_tab {
+            let rect = state
+                .hits
+                .tabs
+                .iter()
+                .find(|(_, id)| id == "tab_2")
+                .unwrap()
+                .0;
+            state.handle_raw_events(
+                [
+                    MouseEventKind::Down(MouseButton::Left),
+                    MouseEventKind::Up(MouseButton::Left),
+                ]
+                .map(|kind| {
+                    RawInputEvent::Mouse(crossterm::event::MouseEvent {
+                        kind,
+                        column: rect.x,
+                        row: rect.y,
+                        modifiers: KeyModifiers::empty(),
+                    })
+                })
+                .into_iter()
+                .collect(),
+            )
+        } else {
+            let rect = state
+                .hits
+                .agents
+                .iter()
+                .find(|(_, id)| id == "pane_2")
+                .unwrap()
+                .0;
+            state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: rect.x,
+                row: rect.y,
+                modifiers: KeyModifiers::empty(),
+            })])
+        };
+        assert!(focus.actions.iter().any(|action| matches!(action,
+            ClientShellAction::Endpoint { endpoint_id: ClientEndpointId::Local, request, .. }
+                if match &request.method {
+                    Method::TabFocus(target) => via_tab && target.tab_id == "tab_2",
+                    Method::PaneFocus(target) => !via_tab && target.pane_id == "pane_2",
+                    _ => false,
+                }
+        )));
+
+        initial.focused_workspace_id = Some(workspace_id.into());
+        initial.focused_tab_id = Some("tab_2".into());
+        initial.focused_pane_id = Some("pane_2".into());
+        initial.revision += 1;
+        state.set_snapshot(Box::new(initial.clone()));
+        let last_pane = |state: &mut ClientShellState| state.handle_input_bytes(b"\x02u");
+        assert!(matches!(last_pane(&mut state).actions.as_slice(),
+            [ClientShellAction::Endpoint { endpoint_id: ClientEndpointId::Local, request, .. }]
+                if matches!(&request.method, Method::PaneFocus(target) if target.pane_id == "pane_1")
+        ));
+
+        initial.panes.remove(0);
+        initial.revision += 1;
+        state.set_snapshot(Box::new(initial));
+        assert!(last_pane(&mut state)
+            .actions
+            .iter()
+            .all(|action| !matches!(action, ClientShellAction::Endpoint { .. })));
+    }
 }

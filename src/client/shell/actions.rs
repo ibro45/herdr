@@ -48,6 +48,21 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                if action == crate::input::KeybindAction::NextNeedsInput {
+                    if let Some(pane_id) = self
+                        .snapshot
+                        .as_deref()
+                        .and_then(super::aggregate_navigation::next_blocked_pane)
+                        .map(str::to_owned)
+                    {
+                        self.focus_or_activate(
+                            self.active_endpoint_id.clone(),
+                            ClientEndpointFocusTarget::Pane(pane_id),
+                            outcome,
+                        );
+                    }
+                    return;
+                }
                 if action == crate::input::KeybindAction::Help {
                     self.overlay = Some(ClientShellOverlay::Help(ClientHelpOverlay {
                         query: TextEditor::default(),
@@ -153,7 +168,13 @@ impl ClientShellState {
                     self.mobile_switcher_scroll = 0;
                     self.reveal_mobile_workspace = false;
                     self.mode = ClientShellMode::Navigate;
-                    self.navigate_workspace_id = self.focused_navigation_target();
+                    self.sidebar_cursor = None;
+                    self.move_sidebar_cursor(0);
+                    self.navigate_workspace_id = self
+                        .sidebar_cursor
+                        .is_none()
+                        .then(|| self.focused_navigation_target())
+                        .flatten();
                     self.reveal_navigation_workspace = true;
                     outcome.repaint = true;
                     return;
@@ -930,12 +951,7 @@ impl ClientShellState {
                 Some(Method::PaneFocus(PaneTarget { pane_id }))
             }
             KeybindAction::SwitchWorkspace(index) => {
-                let entries = self.navigation_workspace_entries(snapshot);
-                let workspace_id = snapshot
-                    .workspaces
-                    .get(entries.get(index)?.index)?
-                    .workspace_id
-                    .clone();
+                let workspace_id = self.workspace_jump_id(snapshot, index)?.to_owned();
                 self.reveal_workspace(&workspace_id);
                 Some(Method::WorkspaceFocus(WorkspaceTarget { workspace_id }))
             }

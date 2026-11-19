@@ -1,7 +1,8 @@
 //! Endpoint-qualified rows shared by aggregate navigation surfaces.
 
 use super::*;
-use crate::protocol::ClientShellAgent;
+use crate::api::schema::AgentStatus;
+use crate::protocol::{ClientShellAgent, ClientShellPane};
 
 #[derive(Clone, Copy)]
 pub(super) struct CachedEndpointSnapshot<'a> {
@@ -275,19 +276,89 @@ pub(super) fn online_agent_targets(
         .collect()
 }
 
+fn matches_navigator_filter(filter: ClientNavigatorFilter, status: AgentStatus) -> bool {
+    status
+        == match filter {
+            ClientNavigatorFilter::Blocked => AgentStatus::Blocked,
+            ClientNavigatorFilter::Working => AgentStatus::Working,
+            ClientNavigatorFilter::Idle => AgentStatus::Idle,
+            ClientNavigatorFilter::Done => AgentStatus::Done,
+        }
+}
+
+struct NavigatorLayout<'a> {
+    tabs_by_workspace: HashMap<&'a str, Vec<&'a ClientShellTab>>,
+    panes_by_tab: HashMap<&'a str, Vec<&'a ClientShellPane>>,
+}
+
+impl<'a> NavigatorLayout<'a> {
+    fn new(snapshot: &'a ClientShellSnapshot) -> Self {
+        let mut tabs_by_workspace = HashMap::new();
+        for tab in &snapshot.tabs {
+            tabs_by_workspace
+                .entry(tab.workspace_id.as_str())
+                .or_insert_with(Vec::new)
+                .push(tab);
+        }
+        let mut panes_by_tab = HashMap::new();
+        for pane in &snapshot.panes {
+            panes_by_tab
+                .entry(pane.tab_id.as_str())
+                .or_insert_with(Vec::new)
+                .push(pane);
+        }
+        Self {
+            tabs_by_workspace,
+            panes_by_tab,
+        }
+    }
+}
+
+pub(super) fn next_blocked_pane(snapshot: &ClientShellSnapshot) -> Option<&str> {
+    let blocked = snapshot
+        .agents
+        .iter()
+        .filter(|agent| {
+            matches_navigator_filter(ClientNavigatorFilter::Blocked, agent.agent_status)
+        })
+        .map(|agent| agent.pane_id.as_str())
+        .collect::<HashSet<_>>();
+    if blocked.is_empty() {
+        return None;
+    }
+    let layout = NavigatorLayout::new(snapshot);
+    let panes = super::sidebar::workspace_entries(snapshot, &HashSet::new())
+        .into_iter()
+        .filter_map(|entry| {
+            layout
+                .tabs_by_workspace
+                .get(snapshot.workspaces[entry.index].workspace_id.as_str())
+        })
+        .flatten()
+        .filter_map(|tab| layout.panes_by_tab.get(tab.tab_id.as_str()))
+        .flatten();
+    let mut wrapped = None;
+    let mut after_current = false;
+    for pane in panes {
+        let pane_id = pane.pane_id.as_str();
+        if Some(pane_id) == snapshot.focused_pane_id.as_deref() {
+            after_current = true;
+        } else if blocked.contains(pane_id) {
+            if after_current {
+                return Some(pane_id);
+            }
+            wrapped.get_or_insert(pane_id);
+        }
+    }
+    wrapped
+}
+
 pub(super) fn navigator_rows(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     navigator: &ClientNavigatorOverlay,
 ) -> Vec<ClientNavigatorRow> {
     let query = navigator.query.trim().to_lowercase();
-    let filter = |status| match navigator.filter {
-        Some(ClientNavigatorFilter::Blocked) => status == crate::api::schema::AgentStatus::Blocked,
-        Some(ClientNavigatorFilter::Working) => status == crate::api::schema::AgentStatus::Working,
-        Some(ClientNavigatorFilter::Idle) => status == crate::api::schema::AgentStatus::Idle,
-        Some(ClientNavigatorFilter::Done) => status == crate::api::schema::AgentStatus::Done,
-        None => true,
-    };
     let words = query.split_whitespace().collect::<Vec<_>>();
     let text = |value: &str| {
         if words.is_empty() {
@@ -314,33 +385,28 @@ pub(super) fn navigator_rows(
             // Build endpoint-local indexes once. Walk each bucket in snapshot
             // order so interleaved input and overlapping IDs on other endpoints
             // retain their existing navigation order and targets.
-            let mut tabs_by_workspace = HashMap::new();
-            for tab in &snapshot.tabs {
-                tabs_by_workspace
-                    .entry(tab.workspace_id.as_str())
-                    .or_insert_with(Vec::new)
-                    .push(tab);
-            }
-            let mut panes_by_tab = HashMap::new();
-            for pane in &snapshot.panes {
-                panes_by_tab
-                    .entry(pane.tab_id.as_str())
-                    .or_insert_with(Vec::new)
-                    .push(pane);
-            }
-            for workspace in &snapshot.workspaces {
+            let layout = NavigatorLayout::new(snapshot);
+            let grouped = (!filtering && navigator.group_workspaces)
+                .then(|| super::sidebar::workspace_entries(snapshot, &HashSet::new()));
+            for position in 0..snapshot.workspaces.len() {
+                let index = grouped
+                    .as_ref()
+                    .map_or(position, |entries| entries[position].index);
+                let workspace = &snapshot.workspaces[index];
                 let workspace_matches = endpoint_query_matches
                     || text(&workspace.label)
                     || workspace.branch.as_deref().is_some_and(text);
                 let mut children = Vec::new();
-                let workspace_tabs = tabs_by_workspace
+                let workspace_tabs = layout
+                    .tabs_by_workspace
                     .get(workspace.workspace_id.as_str())
                     .map(Vec::as_slice)
                     .unwrap_or_default();
                 let multiple_tabs = workspace_tabs.len() > 1;
                 for tab in workspace_tabs {
                     let tab_matches = workspace_matches || text(&tab.label);
-                    let tab_panes = panes_by_tab
+                    let tab_panes = layout
+                        .panes_by_tab
                         .get(tab.tab_id.as_str())
                         .map(Vec::as_slice)
                         .unwrap_or_default();
@@ -387,7 +453,9 @@ pub(super) fn navigator_rows(
                             .as_deref()
                             .or(pane.cwd.as_deref())
                             .unwrap_or_default();
-                        if filter(status)
+                        if navigator
+                            .filter
+                            .is_none_or(|filter| matches_navigator_filter(filter, status))
                             && (tab_matches
                                 || text(&label)
                                 || text(meta)

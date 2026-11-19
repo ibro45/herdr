@@ -9,10 +9,18 @@ pub(super) struct EndpointAgentPresentation {
     acknowledged: HashMap<String, u64>,
     completed: HashMap<String, u64>,
     working: HashSet<String>,
+    manually_unread: HashMap<String, ManualUnread>,
+    presented_frame: u64,
     pending_completions: Option<(
         Option<u64>,
         crate::protocol::endpoint::EndpointAgentCompletions,
     )>,
+}
+
+#[derive(Clone, Debug)]
+struct ManualUnread {
+    sequence: u64,
+    held_through_frame: Option<u64>,
 }
 
 impl EndpointAgentPresentation {
@@ -50,6 +58,8 @@ impl EndpointAgentPresentation {
             self.acknowledged.clear();
             self.completed.clear();
             self.working.clear();
+            self.manually_unread.clear();
+            self.presented_frame = 0;
             self.acknowledged.extend(
                 snapshot
                     .agents
@@ -112,6 +122,8 @@ impl EndpointAgentPresentation {
             }
             agent.agent_status = self.projected_status(agent);
         }
+        self.manually_unread
+            .retain(|pane_id, mark| self.completed.get(pane_id) == Some(&mark.sequence));
         project_aggregate_status(snapshot);
     }
 
@@ -129,8 +141,18 @@ impl EndpointAgentPresentation {
             return false;
         }
 
+        let previous_frame = self.presented_frame;
+        self.leave_visit();
         let mut changed = false;
         for pane in &surface.panes {
+            if let Some(mark) = self.manually_unread.get_mut(&pane.pane_id) {
+                if mark.held_through_frame == Some(previous_frame) {
+                    mark.held_through_frame = Some(self.presented_frame);
+                    continue;
+                }
+                self.manually_unread.remove(&pane.pane_id);
+                changed = true;
+            }
             let Some(agent) = snapshot
                 .agents
                 .iter()
@@ -153,11 +175,56 @@ impl EndpointAgentPresentation {
         changed
     }
 
+    pub(super) fn leave_visit(&mut self) {
+        self.presented_frame = self.presented_frame.wrapping_add(1);
+    }
+
+    pub(super) fn seen_completion(&self, agent: &ClientShellAgent) -> Option<u64> {
+        self.completed
+            .get(&agent.pane_id)
+            .copied()
+            .filter(|sequence| *sequence == agent.state_change_seq && self.seen(agent))
+    }
+
+    pub(super) fn mark_unread(
+        &mut self,
+        snapshot: &mut ClientShellSnapshot,
+        pane_id: &str,
+        sequence: u64,
+        visible: bool,
+    ) -> bool {
+        let Some(agent) = snapshot
+            .agents
+            .iter_mut()
+            .find(|agent| agent.pane_id == pane_id)
+        else {
+            return false;
+        };
+        if self.seen_completion(agent) != Some(sequence) {
+            return false;
+        }
+        self.manually_unread.insert(
+            pane_id.to_owned(),
+            ManualUnread {
+                sequence,
+                // Continuous frames containing this pane all belong to the current visit.
+                held_through_frame: visible.then_some(self.presented_frame),
+            },
+        );
+        agent.agent_status = self.projected_status(agent);
+        project_aggregate_status(snapshot);
+        true
+    }
+
     pub(super) fn seen(&self, agent: &ClientShellAgent) -> bool {
         self.completed.get(&agent.pane_id).is_none_or(|completion| {
-            self.acknowledged
+            self.manually_unread
                 .get(&agent.pane_id)
-                .is_some_and(|sequence| sequence >= completion)
+                .is_none_or(|mark| mark.sequence != *completion)
+                && self
+                    .acknowledged
+                    .get(&agent.pane_id)
+                    .is_some_and(|sequence| sequence >= completion)
         })
     }
 
@@ -432,6 +499,117 @@ mod tests {
 
         assert!(presentation.acknowledge_surface(&mut completed, &surface(2), Some(true)));
         assert_eq!(completed.agents[0].agent_status, AgentStatus::Idle);
+    }
+
+    #[test]
+    fn mark_unread_survives_repeated_visible_frames() {
+        use crate::client::shell::{
+            ClientShellConfig, ClientShellInput, ClientShellOverlay, ClientShellState,
+        };
+
+        let config = crate::config::Config::default();
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+        let mut working = snapshot(AgentStatus::Working, 4, 1);
+        let pane_id = working.agents[0].pane_id.clone();
+        working.agents[0].workspace_id = working.workspaces[0].workspace_id.clone();
+        working.agents[0].tab_id = working.tabs[0].tab_id.clone();
+        working.panes[0].pane_id.clone_from(&pane_id);
+        working.focused_pane_id = Some(pane_id.clone());
+        state.set_snapshot(Box::new(working.clone()));
+        let mut completed = working;
+        completed.revision = 2;
+        completed.agents[0].agent_status = AgentStatus::Idle;
+        completed.agents[0].state_change_seq = 5;
+        state.set_snapshot(Box::new(completed));
+
+        let status =
+            |state: &ClientShellState| state.snapshot.as_ref().unwrap().agents[0].agent_status;
+        let unread_item = |state: &mut ClientShellState| {
+            state.open_pane_context_menu(pane_id.clone(), 0, 0);
+            let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
+                panic!("pane menu must open");
+            };
+            menu.items()
+                .iter()
+                .position(|item| item.label == "Mark unread")
+        };
+        assert_eq!(status(&state), AgentStatus::Done);
+        assert!(unread_item(&mut state).is_none());
+        let mut frame = surface(2);
+        state.set_pane_surface(frame.clone());
+        assert_eq!(status(&state), AgentStatus::Idle);
+        let item = unread_item(&mut state).expect("seen completions offer Mark unread");
+        let mut outcome = ClientShellInput::default();
+        state.activate_context_menu_item(item, &mut outcome);
+        assert!(outcome.actions.is_empty());
+        assert!(outcome.repaint);
+        assert_eq!(status(&state), AgentStatus::Done);
+        assert_eq!(
+            state.snapshot.as_ref().unwrap().workspaces[0].agent_status,
+            AgentStatus::Done
+        );
+        assert!(unread_item(&mut state).is_none());
+        state.overlay = None;
+        for revision in [2, 3, 4] {
+            frame.surface_revision = revision;
+            state.set_pane_surface(frame.clone());
+            assert_eq!(status(&state), AgentStatus::Done);
+        }
+        let mut away = frame.clone();
+        away.surface_revision += 1;
+        away.panes.clear();
+        state.set_pane_surface(away);
+        assert_eq!(status(&state), AgentStatus::Done);
+        frame.surface_revision += 2;
+        state.set_pane_surface(frame);
+        assert_eq!(status(&state), AgentStatus::Idle);
+
+        // A metadata-only snapshot can advance before the displayed pane frame.
+        let mut newer = state.snapshot.as_deref().unwrap().clone();
+        newer.revision = 3;
+        state.set_snapshot(Box::new(newer));
+        assert_eq!(state.pane_surface.as_ref().unwrap().projection_revision, 2);
+        let item = unread_item(&mut state).expect("the same completion is eligible again");
+        state.activate_context_menu_item(item, &mut outcome);
+        assert_eq!(status(&state), AgentStatus::Done);
+        state.set_pane_surface(surface(3));
+        assert_eq!(status(&state), AgentStatus::Done);
+    }
+
+    #[test]
+    fn mark_unread_expires_with_the_completion_identity() {
+        for change in ["work", "removal", "boot"] {
+            let mut presentation = EndpointAgentPresentation::default();
+            presentation.project_snapshot(&mut snapshot(AgentStatus::Working, 4, 1));
+            let mut completed = snapshot(AgentStatus::Idle, 5, 2);
+            presentation.project_snapshot(&mut completed);
+            assert!(presentation.acknowledge_surface(&mut completed, &surface(2), Some(true)));
+            assert!(presentation.mark_unread(&mut completed, "agent-pane", 5, true));
+            let mut next = snapshot(AgentStatus::Idle, 5, 4);
+
+            match change {
+                "work" => {
+                    presentation.project_snapshot(&mut snapshot(AgentStatus::Working, 6, 3));
+                    next.agents[0].state_change_seq = 7;
+                }
+                "removal" => {
+                    let mut empty = snapshot(AgentStatus::Idle, 0, 3);
+                    empty.agents.clear();
+                    presentation.project_snapshot(&mut empty);
+                    presentation.receive_completions(None, completions(&next.boot_id, 4, Some(5)));
+                }
+                "boot" => {
+                    next.boot_id = "replacement-boot".into();
+                    presentation.receive_completions(None, completions(&next.boot_id, 4, Some(5)));
+                }
+                _ => unreachable!(),
+            }
+            presentation.project_snapshot(&mut next);
+            let mut revisited = surface(4);
+            revisited.boot_id.clone_from(&next.boot_id);
+            presentation.acknowledge_surface(&mut next, &revisited, Some(true));
+            assert_eq!(next.agents[0].agent_status, AgentStatus::Idle, "{change}");
+        }
     }
 
     #[test]

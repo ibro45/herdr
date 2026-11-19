@@ -20,6 +20,52 @@ fn restore_mode_bar(
 }
 
 impl ClientShellState {
+    fn render_workspace_drag_preview(&self, buffer: &mut Buffer) {
+        let style = Style::default().fg(self.config.palette.accent);
+        match &self.chrome_drag {
+            Some(ClientChromeDrag::Workspace {
+                target: Some((_, row)),
+                ..
+            }) => {
+                let body = self.hits.workspace_body;
+                if !self.hits.workspaces.is_empty()
+                    && (body.y.saturating_sub(1)..body.bottom()).contains(row)
+                {
+                    let width = body
+                        .width
+                        .saturating_sub(u16::from(!self.hits.workspace_scrollbar.is_empty()));
+                    render::put_text(
+                        buffer,
+                        body.x,
+                        *row,
+                        width,
+                        &"─".repeat(usize::from(width)),
+                        style,
+                    );
+                }
+            }
+            Some(ClientChromeDrag::WorktreeSibling {
+                source_workspace_id,
+                target_workspace_id: Some(target),
+            }) => {
+                let Some((_, after)) =
+                    self.worktree_sibling_destination(source_workspace_id, target)
+                else {
+                    return;
+                };
+                if let Some(block) = self.visible_workspace_block(target) {
+                    let (row, marker) = if after {
+                        (block.bottom().saturating_sub(1), "╰─")
+                    } else {
+                        (block.y, "╭─")
+                    };
+                    render::put_text(buffer, block.x, row, block.width.min(2), marker, style);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn compose_unavailable(&mut self, cols: u16, rows: u16) -> FrameData {
         let layout = self.layout(cols, rows);
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
@@ -40,6 +86,7 @@ impl ClientShellState {
                 .navigate_workspace_id
                 .as_ref()
                 .is_some_and(|target| self.navigation_target_valid(target));
+        let show_sidebar_cursor = self.sidebar_cursor_for_render().is_some();
         let pending_workspace_highlight =
             self.pending_workspace_highlight.as_ref().filter(|pending| {
                 self.mode != ClientShellMode::Navigate
@@ -70,6 +117,7 @@ impl ClientShellState {
             sidebar_collapsed: false,
             sidebar_section_split: self.sidebar_section_split,
             tab_drag_insert_index: None,
+            sidebar_cursor: self.sidebar_cursor.as_ref().filter(|_| show_sidebar_cursor),
             selected_workspace_id: self
                 .navigate_workspace_id
                 .as_ref()
@@ -77,7 +125,6 @@ impl ClientShellState {
                 .or_else(|| pending_workspace_highlight.map(|pending| &pending.target)),
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
             dragged_workspace_id: None,
-            workspace_drop_indicator_row: None,
         };
         if let Some(snapshot) = local_snapshot {
             render::render_sidebar(
@@ -131,6 +178,7 @@ impl ClientShellState {
             Rect::new(0, 0, cols, rows),
             self.mode,
             None,
+            show_sidebar_cursor,
             self.endpoint_error.as_deref(),
             false,
             &self.config.keybinds,
@@ -165,6 +213,7 @@ impl ClientShellState {
                 .navigate_workspace_id
                 .as_ref()
                 .is_some_and(|target| self.navigation_target_valid(target));
+        let show_sidebar_cursor = self.sidebar_cursor_for_render().is_some();
         let pending_workspace_highlight =
             self.pending_workspace_highlight.as_ref().filter(|pending| {
                 self.mode != ClientShellMode::Navigate
@@ -195,15 +244,18 @@ impl ClientShellState {
             Some(ClientChromeDrag::Tab { insert_index, .. }) => *insert_index,
             _ => None,
         };
-        let (dragged_workspace_id, workspace_drop_indicator_row) = match &self.chrome_drag {
-            Some(ClientChromeDrag::Workspace {
-                source_workspace_id,
-                target,
-            }) => (
-                Some(source_workspace_id.as_str()),
-                target.as_ref().map(|(_, row)| *row),
-            ),
-            _ => (None, None),
+        let dragged_workspace_id = match &self.chrome_drag {
+            Some(
+                ClientChromeDrag::Workspace {
+                    source_workspace_id,
+                    ..
+                }
+                | ClientChromeDrag::WorktreeSibling {
+                    source_workspace_id,
+                    ..
+                },
+            ) => Some(source_workspace_id.as_str()),
+            _ => None,
         };
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
         self.hits = render::render_shell(
@@ -227,6 +279,7 @@ impl ClientShellState {
                 sidebar_collapsed: self.sidebar_collapsed,
                 sidebar_section_split: self.sidebar_section_split,
                 tab_drag_insert_index,
+                sidebar_cursor: self.sidebar_cursor.as_ref().filter(|_| show_sidebar_cursor),
                 selected_workspace_id: self
                     .navigate_workspace_id
                     .as_ref()
@@ -234,9 +287,12 @@ impl ClientShellState {
                     .or_else(|| pending_workspace_highlight.map(|pending| &pending.target)),
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
                 dragged_workspace_id,
-                workspace_drop_indicator_row,
             },
         );
+        self.refresh_scrolled_workspace_drag_target();
+        self.render_workspace_drag_preview(&mut buffer);
+        let snapshot = self.snapshot.as_deref()?;
+        let surface = self.pane_surface.as_ref()?;
         self.hits.panes = surface
             .panes
             .iter()
@@ -328,6 +384,7 @@ impl ClientShellState {
                 mode_bar_area,
                 self.mode,
                 self.copy_mode.as_ref(),
+                show_sidebar_cursor,
                 self.endpoint_error.as_deref(),
                 snapshot.update_available.is_some(),
                 &self.config.keybinds,

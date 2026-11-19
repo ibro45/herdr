@@ -532,6 +532,7 @@ fn close_confirmation_error_becomes_client_owned_overlay_and_stable_workspace_cl
 fn workspace_shortcut_reveals_heading_after_scrolled_tab_children() {
     let mut config = Config::default();
     config.ui.sidebar.spaces.unified_tree = true;
+    config.ui.sidebar.spaces.show_other_panes = true;
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let mut data = snapshot();
     let mut other = data.workspaces[0].clone();
@@ -572,10 +573,130 @@ fn workspace_shortcut_reveals_heading_after_scrolled_tab_children() {
 }
 
 #[test]
+fn unified_rows_keep_pane_order_across_detection() {
+    let mut config = Config::default();
+    config.ui.sidebar.spaces.unified_tree = true;
+    config.ui.sidebar.spaces.show_other_panes = true;
+    let mut data = snapshot();
+    data.tabs.push(ClientShellTab {
+        tab_id: "tab_2".into(),
+        number: 2,
+        focused: false,
+        ..data.tabs[0].clone()
+    });
+    data.panes.push(ClientShellPane {
+        pane_id: "pane_b".into(),
+        focused: false,
+        ..data.panes[0].clone()
+    });
+    data.panes.push(ClientShellPane {
+        pane_id: "pane_c".into(),
+        tab_id: "tab_2".into(),
+        focused: false,
+        ..data.panes[0].clone()
+    });
+    let agent = ClientShellAgent {
+        pane_id: "pane_b".into(),
+        workspace_id: "ws_1".into(),
+        tab_id: "tab_1".into(),
+        name: None,
+        display_agent: None,
+        agent: None,
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status: AgentStatus::Working,
+        state_change_seq: 1,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: false,
+    };
+    let assert_rows = |data: &ClientShellSnapshot, show_other_panes: bool, expected: &[&str]| {
+        let mut shell_config = ClientShellConfig::from_config(&config);
+        shell_config.spaces.show_other_panes = show_other_panes;
+        let mut state = ClientShellState::new(shell_config);
+        state.set_snapshot(Box::new(data.clone()));
+        state.set_pane_surface(surface());
+        state.compose(106, 40).unwrap();
+        let mut rows = state.hits.agents;
+        rows.extend(state.hits.space_tabs);
+        rows.sort_by_key(|(rect, _)| rect.y);
+        let ids: Vec<_> = rows.iter().map(|(_, id)| id.as_str()).collect();
+        assert_eq!(ids, expected);
+    };
+    let native_order = ["pane_1", "pane_b", "pane_c"];
+    assert_rows(&data, true, &native_order);
+    data.agents.push(agent);
+    assert_rows(&data, true, &native_order);
+    assert_rows(&data, false, &["pane_b"]);
+    data.agents[0].agent_status = AgentStatus::Blocked;
+    data.agents[0].state_change_seq += 1;
+    data.agents[0].title = Some("Updated title".into());
+    assert_rows(&data, true, &native_order);
+    assert_rows(&data, false, &["pane_b"]);
+    data.agents.clear();
+    assert_rows(&data, true, &native_order);
+    assert_rows(&data, false, &[]);
+    data.panes.pop();
+    assert_rows(&data, true, &["pane_1", "pane_b", "tab_2"]);
+    assert_rows(&data, false, &[]);
+}
+
+#[test]
+fn split_snapshot_and_native_pane_cycle_share_layout_order() {
+    use ratatui::layout::Direction;
+
+    let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = crate::app::App::new(
+        &Config::default(),
+        crate::app::AppPolicy::TEST,
+        None,
+        api_rx,
+        crate::api::EventHub::default(),
+    );
+    let mut workspace = crate::workspace::Workspace::test_new("split");
+    let first = workspace.tabs[0].root_pane;
+    let right = workspace.test_split(Direction::Horizontal);
+    workspace.tabs[0].layout.focus_pane(first);
+    let below = workspace.test_split(Direction::Vertical);
+    workspace.test_add_tab(None);
+    app.state.workspaces = vec![workspace];
+    app.state.active = Some(0);
+    app.state.ensure_test_terminals();
+
+    let tab_id = app.public_tab_id(0, 0).unwrap();
+    let expected_order = [first, below, right].map(|id| app.public_pane_id(0, id).unwrap());
+    let snapshot_order: Vec<_> = app
+        .session_metadata_snapshot()
+        .panes
+        .into_iter()
+        .filter(|pane| pane.tab_id == tab_id)
+        .map(|pane| pane.pane_id)
+        .collect();
+    assert_eq!(snapshot_order, expected_order);
+
+    // The server projects this order into surface.panes for the native cycle binding.
+    let layout = crate::ui::compute_tab_surface(
+        &app.state,
+        &app.terminal_runtimes,
+        Rect::new(0, 0, 80, 25),
+        false,
+        crate::kitty_graphics::HostCellSize::default(),
+    );
+    let cycle_order: Vec<_> = layout
+        .pane_infos
+        .iter()
+        .map(|pane| app.public_pane_id(0, pane.id).unwrap())
+        .collect();
+    assert_eq!(cycle_order, expected_order);
+}
+
+#[test]
 fn unified_headings_show_names_and_folded_pane_counts_without_indicators() {
     let config: Config = toml::from_str(r##"
 [ui.sidebar.spaces]
 unified_tree = true
+show_other_panes = true
 row_gap = 2
 rows = [["state_icon", {token = "workspace", rules = [{equals = "Project", fg = "#129abc"}]}], ["branch"]]
 "##).unwrap();
@@ -588,6 +709,7 @@ rows = [["state_icon", {token = "workspace", rules = [{equals = "Project", fg = 
         pane.pane_id = id.into();
         data.panes.push(pane);
     }
+    let panes = std::mem::take(&mut data.panes);
     let mut other = data.workspaces[0].clone();
     other.workspace_id = "other".into();
     other.label = "Other".into();
@@ -630,6 +752,13 @@ rows = [["state_icon", {token = "workspace", rules = [{equals = "Project", fg = 
     let cell = |x| &frame.cells[usize::from(tab.y * frame.width + tab.x + x)];
     assert_eq!(cell(2).fg, cell(4).fg);
     state.toggle_space_fold("ws_1".into());
+    let mut updated = state.snapshot.as_deref().unwrap().clone();
+    updated.panes = panes;
+    updated.revision += 1;
+    let mut next_surface = surface();
+    next_surface.projection_revision = updated.revision;
+    state.set_snapshot(Box::new(updated));
+    state.set_pane_surface(next_surface);
     let folded = state.compose(106, 40).unwrap();
     assert_eq!(
         heading_cell(&folded, header).bg,

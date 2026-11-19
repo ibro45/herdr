@@ -761,32 +761,25 @@ impl ClientShellState {
             return;
         }
 
-        if self
-            .config
-            .keybinds
-            .keybinds
-            .navigate
-            .workspace_up
-            .matches_direct_key(key)
-        {
-            self.move_navigate_workspace(-1);
-            outcome.repaint = true;
-            return;
-        }
-        if self
-            .config
-            .keybinds
-            .keybinds
-            .navigate
-            .workspace_down
-            .matches_direct_key(key)
-        {
-            self.move_navigate_workspace(1);
+        let navigate = &self.config.keybinds.keybinds.navigate;
+        let movement = [(&navigate.workspace_up, -1), (&navigate.workspace_down, 1)]
+            .into_iter()
+            .find_map(|(binding, delta)| binding.matches_direct_key(key).then_some(delta));
+        if let Some(delta) = movement {
+            if self.sidebar_cursor.is_some() {
+                self.move_sidebar_cursor(delta);
+            } else {
+                self.move_navigate_workspace(delta);
+            }
             outcome.repaint = true;
             return;
         }
 
         let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
+        if self.sidebar_cursor.is_some() && self.route_sidebar_cursor_key(code, modifiers, outcome)
+        {
+            return;
+        }
         if code == KeyCode::Enter && modifiers.is_empty() {
             self.accept_navigate_workspace(outcome);
             return;
@@ -814,14 +807,14 @@ impl ClientShellState {
                 (KeyCode::Char(digit), KeyModifiers::empty()),
             )
         }) {
-            let valid = self.snapshot.as_deref().is_some_and(|snapshot| {
-                self.navigation_workspace_entries(snapshot)
-                    .get(index)
-                    .is_some()
-            });
+            let valid = self
+                .snapshot
+                .as_deref()
+                .is_some_and(|snapshot| self.workspace_jump_id(snapshot, index).is_some());
             if valid {
                 self.mode = ClientShellMode::Terminal;
                 self.navigate_workspace_id = None;
+                self.sidebar_cursor = None;
                 self.record_binding(
                     KeybindMatch::Action(KeybindAction::SwitchWorkspace(index)),
                     outcome,
@@ -932,9 +925,46 @@ impl ClientShellState {
         }
     }
 
-    fn cancel_navigate(&mut self, outcome: &mut ClientShellInput) {
+    fn route_sidebar_cursor_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        let menu = (code == KeyCode::Menu && modifiers.is_empty())
+            || (code == KeyCode::F(10) && modifiers == KeyModifiers::SHIFT);
+        let row_control =
+            modifiers.is_empty() && matches!(code, KeyCode::Enter | KeyCode::Left | KeyCode::Right);
+        if !menu && !row_control {
+            return false;
+        }
+        let Some(cursor) = self.visible_sidebar_cursor() else {
+            return true;
+        };
+        let endpoint_id = cursor.workspace.endpoint_id.clone();
+        let target = cursor.target.clone();
+        if menu {
+            self.open_sidebar_cursor_context_menu(target);
+        } else if code == KeyCode::Enter {
+            self.activate_sidebar_target(endpoint_id, target, outcome);
+        } else if let ClientEndpointFocusTarget::Workspace(workspace_id) = target {
+            if self.folded_spaces.contains(&workspace_id) != (code == KeyCode::Left) {
+                self.activate_sidebar_target(
+                    endpoint_id,
+                    ClientEndpointFocusTarget::Workspace(workspace_id),
+                    outcome,
+                );
+            }
+        }
+        self.reveal_navigation_workspace = self.sidebar_cursor.is_some();
+        outcome.repaint = true;
+        true
+    }
+
+    pub(super) fn cancel_navigate(&mut self, outcome: &mut ClientShellInput) {
         self.mode = self.copy_or_terminal_mode();
         self.navigate_workspace_id = None;
+        self.sidebar_cursor = None;
         outcome.repaint = true;
     }
 
@@ -948,6 +978,9 @@ impl ClientShellState {
 
         if !self.indexed_navigation_target_exists(&binding) {
             return;
+        }
+        if !preserve_navigate {
+            self.sidebar_cursor = None;
         }
         if let KeybindMatch::Action(KeybindAction::CyclePaneNext) = binding {
             self.cycle_pane(false, outcome);
@@ -975,13 +1008,10 @@ impl ClientShellState {
         use crate::input::{KeybindAction, KeybindMatch};
 
         match binding {
-            KeybindMatch::Action(KeybindAction::SwitchWorkspace(index)) => {
-                self.snapshot.as_deref().is_some_and(|snapshot| {
-                    self.navigation_workspace_entries(snapshot)
-                        .get(*index)
-                        .is_some()
-                })
-            }
+            KeybindMatch::Action(KeybindAction::SwitchWorkspace(index)) => self
+                .snapshot
+                .as_deref()
+                .is_some_and(|snapshot| self.workspace_jump_id(snapshot, *index).is_some()),
             KeybindMatch::Action(KeybindAction::SwitchTab(index)) => self
                 .snapshot
                 .as_deref()

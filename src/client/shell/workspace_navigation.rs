@@ -23,6 +23,23 @@ impl WorkspaceNavigationTarget {
 }
 
 impl ClientShellState {
+    pub(super) fn workspace_jump_id<'a>(
+        &self,
+        snapshot: &'a ClientShellSnapshot,
+        index: usize,
+    ) -> Option<&'a str> {
+        let entries = if self.config.spaces.unified_tree {
+            render::workspace_entries(snapshot, &HashSet::new())
+        } else {
+            self.navigation_workspace_entries(snapshot)
+        };
+        Some(
+            snapshot.workspaces[entries.get(index)?.index]
+                .workspace_id
+                .as_str(),
+        )
+    }
+
     pub(crate) fn tick_workspace_highlight(&mut self, now: std::time::Instant) -> bool {
         if self
             .pending_workspace_highlight
@@ -108,13 +125,18 @@ impl ClientShellState {
             let Some(snapshot) = endpoint.snapshot.as_deref() else {
                 continue;
             };
-            let entries = if self.sidebar_collapsed && !mobile && surface_available {
+            let entries = if self.sidebar_collapsed
+                && !mobile
+                && surface_available
+                && !self.config.spaces.unified_tree
+            {
                 snapshot
                     .workspaces
                     .iter()
                     .enumerate()
                     .map(|(index, _)| WorkspaceEntry {
                         index,
+                        number: index + 1,
                         indented: false,
                         last_child: false,
                     })

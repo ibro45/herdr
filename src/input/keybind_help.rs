@@ -101,11 +101,11 @@ pub(crate) fn keybind_help_groups(
                         binding_label(&keybinds.navigate.workspace_up),
                         binding_label(&keybinds.navigate.workspace_down)
                     ),
-                    "workspace list",
+                    "workspace list or unified sidebar rows",
                 ),
                 entry(
                     format!(
-                        "{} / {} / {} / {} / left / right",
+                        "{} / {} / {} / {}",
                         binding_label(&keybinds.navigate.pane_left),
                         binding_label(&keybinds.navigate.pane_down),
                         binding_label(&keybinds.navigate.pane_up),
@@ -114,7 +114,12 @@ pub(crate) fn keybind_help_groups(
                     "move focus",
                 ),
                 entry("tab / shift+tab", "cycle pane"),
-                entry("enter", "open workspace"),
+                entry(
+                    "left / right",
+                    "move focus or fold and expand unified Space",
+                ),
+                entry("enter", "open workspace, toggle unified Space or open pane"),
+                entry("menu / shift+f10", "unified sidebar context menu"),
                 entry("1..9", "switch workspace"),
             ],
         ),
@@ -149,6 +154,10 @@ pub(crate) fn keybind_help_groups(
                 ),
                 entry(binding_label(&keybinds.previous_agent), "previous agent"),
                 entry(binding_label(&keybinds.next_agent), "next agent"),
+                entry(
+                    binding_label(&keybinds.next_needs_input),
+                    "next needs input",
+                ),
                 entry(indexed_label(&keybinds.focus_agent), "focus agent 1-9"),
                 entry(binding_label(&keybinds.new_tab), "new tab"),
                 entry(binding_label(&keybinds.rename_tab), "rename tab"),

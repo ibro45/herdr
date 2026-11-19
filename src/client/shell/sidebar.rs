@@ -50,23 +50,56 @@ pub(crate) fn render_collapsed_sidebar(
     area: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
-    selected_workspace_id: Option<&str>,
+    state: &mut ShellRenderState<'_>,
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
+    let selected_workspace_id = state
+        .selected_workspace_id
+        .map(|target| target.workspace_id.as_str());
     let selection_background = workspace_selection_background(palette);
     let active_background = workspace_active_background(palette, selected_workspace_id.is_some());
     render_sidebar_background(buffer, area, palette);
     let (workspace_area, divider_y, detail_area) = collapsed_sidebar_sections(area);
-    for (index, workspace) in snapshot
-        .workspaces
-        .iter()
-        .take(workspace_area.height as usize)
-        .enumerate()
-    {
+    let entries = config
+        .spaces
+        .unified_tree
+        .then(|| workspace_entries(snapshot, state.collapsed_groups));
+    let height = usize::from(workspace_area.height);
+    let count = entries.as_ref().map_or(snapshot.workspaces.len(), Vec::len);
+    let mut start = 0;
+    if let Some(entries) = &entries {
+        hits.workspace_body = workspace_area;
+        hits.workspace_max_scroll = count.saturating_sub(height);
+        start = (*state.workspace_scroll).min(hits.workspace_max_scroll);
+        if height > 0 {
+            let selected = std::mem::take(state.reveal_navigation_workspace)
+                .then_some(selected_workspace_id)
+                .flatten();
+            let focused = std::mem::take(state.reveal_focused_workspace)
+                .then_some(snapshot.focused_workspace_id.as_deref())
+                .flatten();
+            if let Some(row) = selected.or(focused).and_then(|id| {
+                entries
+                    .iter()
+                    .position(|entry| snapshot.workspaces[entry.index].workspace_id == id)
+            }) {
+                start = start.clamp((row + 1).saturating_sub(height), row);
+            }
+        }
+        *state.workspace_scroll = start;
+    }
+    for (row, position) in (start..count).take(height).enumerate() {
+        let (index, number) = entries
+            .as_ref()
+            .map_or((position, position + 1), |entries| {
+                let entry = entries[position];
+                (entry.index, entry.number)
+            });
+        let workspace = &snapshot.workspaces[index];
         let rect = Rect::new(
             workspace_area.x,
-            workspace_area.y + index as u16,
+            workspace_area.y + row as u16,
             workspace_area.width,
             1,
         );
@@ -90,10 +123,14 @@ pub(crate) fn render_collapsed_sidebar(
             rect.x,
             rect.y,
             rect.width.min(2),
-            &format!("{:<2}", index + 1),
+            &format!("{number:<2}"),
             number_style,
         );
-        let status = workspace.agent_status;
+        let status = if config.spaces.unified_tree {
+            displayed_workspace_status(snapshot, workspace, state.collapsed_groups)
+        } else {
+            workspace.agent_status
+        };
         put_text(
             buffer,
             rect.x.saturating_add(2),
@@ -104,7 +141,7 @@ pub(crate) fn render_collapsed_sidebar(
         );
         hits.workspaces.push(WorkspaceHit {
             rect,
-            endpoint_id: ClientEndpointId::Local,
+            endpoint_id: state.active_endpoint_id.clone(),
             workspace_id: workspace.workspace_id.clone(),
             indented: false,
             group_toggle: None,
@@ -232,6 +269,18 @@ fn render_pane_highlight(buffer: &mut Buffer, rect: Rect, indent: u16, palette: 
     }
 }
 
+fn render_sidebar_cursor(buffer: &mut Buffer, rect: Rect, focused: bool, palette: &Palette) {
+    let style = Style::default().add_modifier(Modifier::UNDERLINED);
+    buffer.set_style(
+        rect,
+        if focused {
+            style
+        } else {
+            style.bg(workspace_selection_background(palette))
+        },
+    );
+}
+
 pub(in crate::client::shell) fn space_rows<'a>(
     snapshot: &'a ClientShellSnapshot,
     workspaces: Vec<WorkspaceEntry>,
@@ -240,32 +289,16 @@ pub(in crate::client::shell) fn space_rows<'a>(
 ) -> Vec<(WorkspaceEntry, Option<SpaceChild<'a>>)> {
     let mut children = HashMap::<&str, Vec<SpaceChild>>::new();
     if config.spaces.unified_tree {
-        let mut children_by_tab = HashMap::<&str, Vec<SpaceChild>>::new();
-        let mut agent_panes = HashSet::new();
-        for agent in &snapshot.agents {
-            if folded_spaces.contains(&agent.workspace_id) {
-                continue;
-            }
-            if let Some(row) =
-                super::super::agent_sidebar::unified_agent_row(snapshot, agent, config)
-            {
-                agent_panes.insert(agent.pane_id.as_str());
-                children_by_tab
-                    .entry(&agent.tab_id)
-                    .or_default()
-                    .push(SpaceChild::Agent(row));
-            }
-        }
-        if config.spaces.show_other_panes {
-            for pane in &snapshot.panes {
-                if !folded_spaces.contains(&pane.workspace_id)
-                    && !agent_panes.contains(pane.pane_id.as_str())
-                {
-                    children_by_tab
-                        .entry(&pane.tab_id)
-                        .or_default()
-                        .push(SpaceChild::Pane(pane));
-                }
+        let show_other_panes = config.spaces.show_other_panes;
+        let agents_by_pane: HashMap<_, _> = snapshot
+            .agents
+            .iter()
+            .map(|agent| (agent.pane_id.as_str(), agent))
+            .collect();
+        let mut panes_by_tab = HashMap::<&str, Vec<_>>::new();
+        for pane in &snapshot.panes {
+            if !folded_spaces.contains(&pane.workspace_id) {
+                panes_by_tab.entry(&pane.tab_id).or_default().push(pane);
             }
         }
         for tab in &snapshot.tabs {
@@ -273,9 +306,17 @@ pub(in crate::client::shell) fn space_rows<'a>(
                 continue;
             }
             let rows = children.entry(&tab.workspace_id).or_default();
-            if let Some(children) = children_by_tab.remove(tab.tab_id.as_str()) {
-                rows.extend(children);
-            } else {
+            if let Some(panes) = panes_by_tab.remove(tab.tab_id.as_str()) {
+                rows.extend(panes.into_iter().filter_map(|pane| {
+                    agents_by_pane
+                        .get(pane.pane_id.as_str())
+                        .and_then(|agent| {
+                            super::super::agent_sidebar::unified_agent_row(snapshot, agent, config)
+                        })
+                        .map(SpaceChild::Agent)
+                        .or_else(|| show_other_panes.then_some(SpaceChild::Pane(pane)))
+                }));
+            } else if show_other_panes {
                 rows.push(SpaceChild::Tab(tab));
             }
         }
@@ -396,9 +437,15 @@ pub(crate) fn render_sidebar(
     let reveal_focus = !body.is_empty() && std::mem::take(state.reveal_focused_workspace);
     if reveal_focus || reveal_navigation {
         let selected = state
-            .selected_workspace_id
+            .sidebar_cursor
             .filter(|_| reveal_navigation)
-            .and_then(|target| {
+            .and_then(|cursor| {
+                entries.iter().position(|(entry, tab)| {
+                    cursor.matches_row(&snapshot.workspaces[entry.index].workspace_id, tab.as_ref())
+                })
+            })
+            .or_else(|| {
+                let target = state.selected_workspace_id.filter(|_| reveal_navigation)?;
                 entries.iter().position(|(entry, tab)| {
                     tab.is_none()
                         && target.matches(
@@ -478,6 +525,9 @@ pub(crate) fn render_sidebar(
         if y >= body.bottom() {
             break;
         }
+        let cursor = state.sidebar_cursor.is_some_and(|cursor| {
+            cursor.matches_row(&snapshot.workspaces[entry.index].workspace_id, tab.as_ref())
+        });
         if let Some(SpaceChild::Agent(row)) = tab {
             let height = row_heights[entry_position].min(body.height);
             if y.saturating_add(height) > body.bottom() {
@@ -490,6 +540,9 @@ pub(crate) fn render_sidebar(
                 render_pane_highlight(buffer, rect, indent, palette);
             }
             super::super::agent_sidebar::render_agent_row(buffer, nested, row, config);
+            if cursor {
+                render_sidebar_cursor(buffer, rect, row.focused, palette);
+            }
             hits.agents.push((rect, row.pane_id.clone()));
             y = y
                 .saturating_add(height)
@@ -509,7 +562,8 @@ pub(crate) fn render_sidebar(
                 }
                 SpaceChild::Agent(_) => unreachable!("agent rows render above"),
             };
-            if focused && snapshot.workspaces[entry.index].focused {
+            let viewed = focused && snapshot.workspaces[entry.index].focused;
+            if viewed {
                 let indent = content_width.min(if entry.indented { 3 } else { 1 });
                 render_pane_highlight(buffer, rect, indent, palette);
             }
@@ -521,6 +575,9 @@ pub(crate) fn render_sidebar(
             });
             put_segment(buffer, x - 2, y, rect.right(), "·", style);
             put_segment(buffer, x, y, rect.right(), label, style);
+            if cursor {
+                render_sidebar_cursor(buffer, rect, viewed, palette);
+            }
             y = y.saturating_add(1).saturating_add(gaps[entry_position]);
             continue;
         }
@@ -562,6 +619,9 @@ pub(crate) fn render_sidebar(
                     .unwrap_or(&empty)
             });
             render_unified_heading(buffer, rect, workspace, entry.indented, summary, config);
+            if cursor {
+                render_sidebar_cursor(buffer, rect, false, palette);
+            }
             // Reorder uses the group key. Group collapse is available in the context menu.
             parent_group_key(snapshot, entry.index).map(|key| (Rect::default(), key))
         } else {
@@ -605,20 +665,6 @@ pub(crate) fn render_sidebar(
         let track = Rect::new(body.right().saturating_sub(1), body.y, 1, body.height);
         hits.workspace_scrollbar = track;
         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
-    }
-
-    if let Some(row) = state.workspace_drop_indicator_row.filter(|row| {
-        *row >= workspace_area.y.saturating_add(1)
-            && *row < workspace_area.bottom().saturating_sub(1)
-    }) {
-        put_text(
-            buffer,
-            body.x,
-            row,
-            body.width,
-            &"─".repeat(body.width as usize),
-            Style::default().fg(palette.accent),
-        );
     }
 
     let footer_area = Rect {
@@ -735,18 +781,27 @@ pub(crate) fn workspace_entries(
         .map(|(key, _)| *key)
         .collect::<HashSet<_>>();
     let mut emitted = HashSet::<&str>::new();
-    let mut entries = Vec::new();
+    let mut entries = Vec::with_capacity(snapshot.workspaces.len());
+    let mut number = 0;
+    // Number the full tree even when a family fold hides some of its rows.
+    let mut add_entry = |index, indented, last_child, visible| {
+        number += 1;
+        if visible {
+            entries.push(WorkspaceEntry {
+                index,
+                number,
+                indented,
+                last_child,
+            });
+        }
+    };
     for (index, workspace) in snapshot.workspaces.iter().enumerate() {
         let Some(worktree) = workspace
             .worktree
             .as_ref()
             .filter(|worktree| grouped.contains(worktree.key.as_str()))
         else {
-            entries.push(WorkspaceEntry {
-                index,
-                indented: false,
-                last_child: false,
-            });
+            add_entry(index, false, false, true);
             continue;
         };
         if !emitted.insert(&worktree.key) {
@@ -761,28 +816,7 @@ pub(crate) fn workspace_entries(
                 .as_ref()
                 .is_some_and(|worktree| !worktree.is_linked_worktree)
         }) {
-            entries.push(WorkspaceEntry {
-                index: parent,
-                indented: false,
-                last_child: false,
-            });
-        }
-        if collapsed_groups.contains(&worktree.key) {
-            if let Some(active) = group_members.iter().copied().find(|member| {
-                let workspace = &snapshot.workspaces[*member];
-                workspace.focused
-                    && workspace
-                        .worktree
-                        .as_ref()
-                        .is_some_and(|worktree| worktree.is_linked_worktree)
-            }) {
-                entries.push(WorkspaceEntry {
-                    index: active,
-                    indented: true,
-                    last_child: true,
-                });
-            }
-            continue;
+            add_entry(parent, false, false, true);
         }
         let children = group_members
             .iter()
@@ -794,12 +828,22 @@ pub(crate) fn workspace_entries(
                     .is_some_and(|worktree| worktree.is_linked_worktree)
             })
             .collect::<Vec<_>>();
+        let collapsed = collapsed_groups.contains(&worktree.key);
+        let visible_child = if collapsed {
+            children
+                .iter()
+                .copied()
+                .find(|child| snapshot.workspaces[*child].focused)
+        } else {
+            None
+        };
         for (child_index, child) in children.iter().enumerate() {
-            entries.push(WorkspaceEntry {
-                index: *child,
-                indented: true,
-                last_child: child_index + 1 == children.len(),
-            });
+            add_entry(
+                *child,
+                true,
+                collapsed || child_index + 1 == children.len(),
+                !collapsed || Some(*child) == visible_child,
+            );
         }
     }
     entries

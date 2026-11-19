@@ -560,6 +560,338 @@ fn workspace_drag_moves_parent_worktree_as_one_block_and_rejects_child() {
 }
 
 #[test]
+fn worktree_sibling_move_preserves_family() {
+    use crate::api::schema::Method;
+
+    let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = crate::app::App::new(
+        &Config::default(),
+        crate::app::AppPolicy::TEST,
+        None,
+        api_rx,
+        crate::api::EventHub::default(),
+    );
+    let mut projected = snapshot();
+    let template = projected.workspaces[0].clone();
+    let fixtures = [
+        ("A", Some(("repo-a", false))),
+        ("Unrelated", None),
+        ("A1", Some(("repo-a", true))),
+        ("A2", Some(("repo-a", true))),
+        ("A3", Some(("repo-a", true))),
+        ("B", Some(("repo-b", false))),
+        ("B1", Some(("repo-b", true))),
+    ];
+    app.state.workspaces = fixtures
+        .iter()
+        .map(|(name, _)| crate::workspace::Workspace::test_new(name))
+        .collect();
+    app.state.active = Some(0);
+    app.state.ensure_test_terminals();
+    let ids = std::array::from_fn::<_, 7, _>(|idx| app.public_workspace_id(idx));
+    let [a, unrelated, a1, a2, a3, b, b1] = ids.each_ref().map(String::as_str);
+    projected.focused_workspace_id = Some(a.into());
+    projected.tabs[0].workspace_id = a.into();
+    projected.panes[0].workspace_id = a.into();
+    projected.workspaces = fixtures
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (label, membership))| ClientShellWorkspace {
+            workspace_id: ids[idx].clone(),
+            label: label.into(),
+            focused: idx == 0,
+            number: idx + 1,
+            worktree: membership.map(|(key, is_linked_worktree)| ClientShellWorktree {
+                key: key.into(),
+                label: key.into(),
+                is_linked_worktree,
+            }),
+            ..template.clone()
+        })
+        .collect();
+    let mut config = ClientShellConfig::from_config(&Config::default());
+    config.spaces.unified_tree = true;
+    let mut state = ClientShellState::new(config);
+    let present = |state: &mut ClientShellState, snapshot: &ClientShellSnapshot| {
+        let mut surface = surface();
+        surface.projection_revision = snapshot.revision;
+        state.set_snapshot(Box::new(snapshot.clone()));
+        state.set_pane_surface(surface);
+        state.compose(106, 24).unwrap();
+    };
+    let hit = |state: &ClientShellState, id: &str| {
+        state
+            .hits
+            .workspaces
+            .iter()
+            .find(|hit| hit.workspace_id == id)
+            .unwrap()
+            .rect
+    };
+    let mouse = |state: &mut ClientShellState, kind, rect: Rect, row| {
+        state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            kind,
+            column: rect.x + 5,
+            row,
+            modifiers: KeyModifiers::empty(),
+        })])
+    };
+    let start_drag = |state: &mut ClientShellState, source: &str, target: &str| {
+        let from = hit(state, source);
+        let to = hit(state, target);
+        mouse(state, MouseEventKind::Down(MouseButton::Left), from, from.y);
+        mouse(state, MouseEventKind::Drag(MouseButton::Left), to, to.y);
+        to
+    };
+    let workspace_ids = |state: &ClientShellState| {
+        state
+            .hits
+            .workspaces
+            .iter()
+            .map(|hit| hit.workspace_id.clone())
+            .collect::<Vec<_>>()
+    };
+    present(&mut state, &projected);
+    assert_eq!(workspace_ids(&state), [a, a1, a2, a3, unrelated, b, b1]);
+    let to = start_drag(&mut state, a2, a1);
+    let moved = mouse(&mut state, MouseEventKind::Up(MouseButton::Left), to, to.y);
+    let [ClientShellAction::Endpoint { request, .. }] = moved.actions.as_slice() else {
+        panic!("sibling drag should send one workspace move");
+    };
+    assert!(matches!(&request.method, Method::WorkspaceMove(params)
+        if params.workspace_id == a2 && params.insert_index == 2));
+    let response = app.handle_api_request((**request).clone());
+    let response: crate::api::schema::SuccessResponse = serde_json::from_str(&response).unwrap();
+    let crate::api::schema::ResponseResult::WorkspaceList { workspaces } = response.result else {
+        panic!("expected updated workspace order");
+    };
+    let raw_order: Vec<_> = workspaces
+        .iter()
+        .map(|workspace| workspace.workspace_id.as_str())
+        .collect();
+    assert_eq!(raw_order, [a, unrelated, a2, a1, a3, b, b1]);
+    projected.workspaces.sort_by_key(|workspace| {
+        raw_order
+            .iter()
+            .position(|id| *id == workspace.workspace_id)
+            .unwrap()
+    });
+    projected.revision += 1;
+    present(&mut state, &projected);
+    assert_eq!(workspace_ids(&state), [a, a2, a1, a3, unrelated, b, b1]);
+
+    let target = hit(&state, a2);
+    mouse(
+        &mut state,
+        MouseEventKind::Down(MouseButton::Right),
+        target,
+        target.y,
+    );
+    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
+        panic!("expected workspace menu");
+    };
+    let items = menu.items();
+    assert!(!items.iter().any(|item| item.label == "Move up"));
+    let down = items
+        .iter()
+        .position(|item| item.label == "Move down")
+        .unwrap();
+    state.compose(106, 24).unwrap();
+    let rect = state.hits.context_menu_rows[down].0;
+    let moved_down = mouse(
+        &mut state,
+        MouseEventKind::Down(MouseButton::Left),
+        rect,
+        rect.y,
+    );
+    assert!(matches!(moved_down.actions.as_slice(),
+        [ClientShellAction::Endpoint { request, .. }]
+            if matches!(&request.method, Method::WorkspaceMove(params)
+                if params.workspace_id == a2 && params.insert_index == 4)));
+
+    let other = start_drag(&mut state, a2, b1);
+    let rejected = mouse(
+        &mut state,
+        MouseEventKind::Up(MouseButton::Left),
+        other,
+        other.y,
+    );
+    assert!(rejected.actions.is_empty());
+
+    let parent_target = hit(&state, b1);
+    start_drag(&mut state, a, b1);
+    mouse(
+        &mut state,
+        MouseEventKind::Drag(MouseButton::Left),
+        parent_target,
+        parent_target.bottom(),
+    );
+    let block = mouse(
+        &mut state,
+        MouseEventKind::Up(MouseButton::Left),
+        parent_target,
+        parent_target.bottom(),
+    );
+    assert!(matches!(block.actions.as_slice(),
+        [ClientShellAction::Endpoint { request, .. }]
+            if matches!(&request.method, Method::WorkspaceMoveBlock(params)
+                if params.workspace_ids == [a, a2, a1, a3] && params.before_workspace_id.is_none())));
+
+    let removed = start_drag(&mut state, a3, a2);
+    projected
+        .workspaces
+        .retain(|workspace| workspace.workspace_id != a2);
+    projected.revision += 1;
+    present(&mut state, &projected);
+    assert_eq!(hit(&state, a1).y, removed.y);
+    let rejected = mouse(
+        &mut state,
+        MouseEventKind::Up(MouseButton::Left),
+        removed,
+        removed.y,
+    );
+    assert!(rejected.actions.is_empty());
+
+    let extra = projected
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.workspace_id == unrelated)
+        .unwrap()
+        .clone();
+    projected
+        .workspaces
+        .extend((0..8).map(|index| ClientShellWorkspace {
+            workspace_id: format!("scroll-{index}"),
+            ..extra.clone()
+        }));
+    projected.revision += 1;
+    present(&mut state, &projected);
+    state.compose(106, 12).unwrap();
+    let to = start_drag(&mut state, a1, a3);
+    let marker = |frame: &FrameData, rect: Rect| {
+        let row = rect.bottom() - 1;
+        let index = usize::from(row) * usize::from(frame.width) + usize::from(rect.x);
+        frame.cells[index].symbol.clone()
+    };
+    let frame = state.compose(106, 12).unwrap();
+    assert_eq!(marker(&frame, to), "╰");
+    let wheel = mouse(&mut state, MouseEventKind::ScrollDown, to, to.y);
+    assert!(wheel.repaint);
+    let scrolled = state.compose(106, 12).unwrap();
+    let a3_hit = hit(&state, a3);
+    assert_eq!(a3_hit.y + 1, to.y);
+    assert_eq!(marker(&scrolled, a3_hit), "╰");
+    assert_ne!(marker(&scrolled, to), "╰");
+    let moved = mouse(
+        &mut state,
+        MouseEventKind::Up(MouseButton::Left),
+        a3_hit,
+        a3_hit.y,
+    );
+    assert!(matches!(moved.actions.as_slice(),
+        [ClientShellAction::Endpoint { request, .. }]
+            if matches!(&request.method, Method::WorkspaceMove(params)
+                if params.workspace_id == a1 && params.insert_index == 4)));
+
+    let body = state.hits.workspace_body;
+    start_drag(&mut state, a1, a3);
+    mouse(
+        &mut state,
+        MouseEventKind::Drag(MouseButton::Left),
+        body,
+        body.bottom() - 1,
+    );
+    let start = state.workspace_scroll;
+    let now = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    assert!(state.tick_selection_autoscroll(now).repaint);
+    assert_eq!(state.workspace_scroll, start + 1);
+    state.compose(106, 12).unwrap();
+    assert!(
+        state
+            .tick_selection_autoscroll(now + std::time::Duration::from_secs(1))
+            .repaint
+    );
+    assert_eq!(state.workspace_scroll, start + 2);
+    state.compose(106, 12).unwrap();
+
+    mouse(
+        &mut state,
+        MouseEventKind::Drag(MouseButton::Left),
+        body,
+        body.y,
+    );
+    let up = now + std::time::Duration::from_secs(2);
+    assert!(state.tick_selection_autoscroll(up).repaint);
+    assert_eq!(state.workspace_scroll, start + 1);
+    state.compose(106, 12).unwrap();
+    mouse(
+        &mut state,
+        MouseEventKind::Up(MouseButton::Left),
+        body,
+        body.y,
+    );
+    assert!(
+        !state
+            .tick_selection_autoscroll(up + std::time::Duration::from_secs(1))
+            .repaint
+    );
+    assert_eq!(state.workspace_scroll, start + 1);
+
+    state.config.spaces.show_other_panes = true;
+    state.workspace_scroll = 0;
+    projected.tabs.push(ClientShellTab {
+        tab_id: "tab_a3".into(),
+        workspace_id: a3.into(),
+        focused: false,
+        ..projected.tabs[0].clone()
+    });
+    projected.panes.push(ClientShellPane {
+        pane_id: "pane_a3".into(),
+        tab_id: "tab_a3".into(),
+        workspace_id: a3.into(),
+        focused: false,
+        ..projected.panes[0].clone()
+    });
+    projected.revision += 1;
+    present(&mut state, &projected);
+    let source = hit(&state, a1);
+    let target = hit(&state, a3);
+    let pane = state
+        .hits
+        .agents
+        .iter()
+        .find(|(_, id)| id == "pane_a3")
+        .unwrap()
+        .0;
+    assert!(pane.y >= target.bottom());
+    mouse(
+        &mut state,
+        MouseEventKind::Down(MouseButton::Left),
+        source,
+        source.y,
+    );
+    mouse(
+        &mut state,
+        MouseEventKind::Drag(MouseButton::Left),
+        pane,
+        pane.y,
+    );
+    let preview = state.compose(106, 24).unwrap();
+    assert_eq!(marker(&preview, pane), "╰");
+    assert_ne!(marker(&preview, target), "╰");
+    let moved = mouse(
+        &mut state,
+        MouseEventKind::Up(MouseButton::Left),
+        pane,
+        pane.y,
+    );
+    assert!(matches!(moved.actions.as_slice(),
+        [ClientShellAction::Endpoint { request, .. }]
+            if matches!(&request.method, Method::WorkspaceMove(params)
+                if params.workspace_id == a1 && params.insert_index == 4)));
+}
+
+#[test]
 fn pane_cycle_last_and_agent_actions_resolve_to_stable_pane_ids() {
     let mut initial = snapshot();
     let mut second = initial.panes[0].clone();

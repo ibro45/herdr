@@ -235,6 +235,13 @@ impl ClientShellState {
         let switching_endpoint = endpoint_id != &self.active_endpoint_id;
         let agent_scroll = self.agent_scroll;
         if switching_endpoint {
+            if let Some(previous) = self
+                .endpoints
+                .iter_mut()
+                .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+            {
+                previous.agent_presentation.leave_visit();
+            }
             self.active_endpoint_id = endpoint_id.clone();
             self.pane_surface = None;
             self.pending_pane_surface = None;
@@ -674,6 +681,47 @@ impl ClientShellState {
             self.snapshot = self.endpoints[index].snapshot.clone();
         }
         changed
+    }
+
+    pub(super) fn seen_pane_completion(&self, pane_id: &str) -> Option<u64> {
+        let endpoint = self
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)?;
+        let agent = endpoint
+            .snapshot
+            .as_ref()?
+            .agents
+            .iter()
+            .find(|agent| agent.pane_id == pane_id)?;
+        endpoint.agent_presentation.seen_completion(agent)
+    }
+
+    pub(super) fn mark_pane_unread(&mut self, pane_id: &str, sequence: u64) {
+        let Some(endpoint) = self
+            .endpoints
+            .iter_mut()
+            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+        else {
+            return;
+        };
+        let Some(snapshot) = endpoint.snapshot.as_deref_mut() else {
+            return;
+        };
+        let visible = self.pane_surface_generation == endpoint.snapshot_generation
+            && self.pane_surface.as_ref().is_some_and(|surface| {
+                // A newer metadata snapshot can arrive while the current pane frame is
+                // still visible. A retained future frame has yet to be displayed.
+                surface.boot_id == snapshot.boot_id
+                    && surface.projection_revision <= snapshot.revision
+                    && surface.panes.iter().any(|pane| pane.pane_id == pane_id)
+            });
+        if endpoint
+            .agent_presentation
+            .mark_unread(snapshot, pane_id, sequence, visible)
+        {
+            self.snapshot = endpoint.snapshot.clone();
+        }
     }
 
     #[cfg(test)]
