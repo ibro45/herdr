@@ -226,6 +226,7 @@ impl App {
         if let Some(session) = persisted_agent_session {
             terminal.set_managed_agent_launch_session(session);
         }
+        self.pane_git_agents_present = true;
         self.state.mark_session_dirty();
         self.schedule_session_save();
 

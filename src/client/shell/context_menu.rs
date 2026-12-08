@@ -4,8 +4,20 @@ impl ClientContextMenuOverlay {
     pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
         use ClientContextMenuAction as Action;
 
-        let item = |label, action| ClientContextMenuItem { label, action };
-        match &self.target {
+        let item = |label: &'static str, action| ClientContextMenuItem {
+            label: label.into(),
+            action,
+        };
+        let mut items = match &self.target {
+            ClientContextMenuTarget::New {
+                workspace_label, ..
+            } => vec![
+                ClientContextMenuItem {
+                    label: format!("New tab in {workspace_label}").into(),
+                    action: Action::NewTab,
+                },
+                item("New space", Action::NewSpace),
+            ],
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
                 vec![item("Rename", Action::Rename), item("Close", Action::Close)]
             }
@@ -98,7 +110,14 @@ impl ClientContextMenuOverlay {
                 ]);
                 items
             }
+        };
+        if matches!(
+            &self.target,
+            ClientContextMenuTarget::Workspace { unified: true, .. }
+        ) {
+            items.insert(0, item("New tab here", Action::NewTab));
         }
+        items
     }
 }
 
@@ -148,6 +167,35 @@ impl ClientShellState {
         }
     }
 
+    pub(super) fn open_sidebar_new_menu(&mut self, outcome: &mut ClientShellInput) {
+        let workspace = self.snapshot.as_deref().and_then(|snapshot| {
+            let focused = snapshot.focused_workspace_id.as_deref()?;
+            snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.workspace_id == focused)
+        });
+        if let Some(workspace) = workspace.filter(|_| self.hits.unified_spaces) {
+            let button = self.hits.new_workspace;
+            self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+                target: ClientContextMenuTarget::New {
+                    workspace_id: workspace.workspace_id.clone(),
+                    workspace_label: workspace.label.clone(),
+                },
+                from_sidebar_cursor: false,
+                x: button.x,
+                y: button.y.saturating_sub(4),
+                highlighted: 0,
+            }));
+            outcome.repaint = true;
+        } else {
+            self.record_binding(
+                crate::input::KeybindMatch::Action(crate::input::KeybindAction::NewWorkspace),
+                outcome,
+            );
+        }
+    }
+
     pub(super) fn open_workspace_context_menu(&mut self, workspace_id: String, x: u16, y: u16) {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return;
@@ -183,6 +231,7 @@ impl ClientShellState {
                 collapsed,
                 can_move_up: up.is_some(),
                 can_move_down: down.is_some(),
+                unified: self.hits.unified_spaces,
             },
             from_sidebar_cursor: false,
             x,
@@ -278,6 +327,18 @@ impl ClientShellState {
             return;
         };
         match menu.target {
+            ClientContextMenuTarget::New { workspace_id, .. } => {
+                if action == ClientContextMenuAction::NewTab {
+                    self.create_context_tab(workspace_id, outcome);
+                } else {
+                    self.record_binding(
+                        crate::input::KeybindMatch::Action(
+                            crate::input::KeybindAction::NewWorkspace,
+                        ),
+                        outcome,
+                    );
+                }
+            }
             ClientContextMenuTarget::Workspace {
                 workspace_id,
                 close_group,
@@ -327,6 +388,7 @@ impl ClientShellState {
         use crate::input::KeybindAction;
 
         match action {
+            ClientContextMenuAction::NewTab => self.create_context_tab(workspace_id, outcome),
             ClientContextMenuAction::Rename => {
                 let label = self
                     .snapshot
@@ -389,6 +451,31 @@ impl ClientShellState {
         }
     }
 
+    fn create_context_tab(&mut self, workspace_id: String, outcome: &mut ClientShellInput) {
+        if !self.snapshot.as_deref().is_some_and(|snapshot| {
+            snapshot
+                .workspaces
+                .iter()
+                .any(|workspace| workspace.workspace_id == workspace_id)
+        }) {
+            return;
+        }
+        if self.config.prompt_new_tab_name {
+            self.open_new_tab_overlay_for(workspace_id);
+        } else {
+            self.push_endpoint_method(
+                crate::api::schema::Method::TabCreate(crate::api::schema::TabCreateParams {
+                    workspace_id: Some(workspace_id),
+                    cwd: None,
+                    focus: true,
+                    label: None,
+                    env: Default::default(),
+                }),
+                outcome,
+            );
+        }
+    }
+
     fn activate_tab_context_action(
         &mut self,
         tab_id: String,
@@ -398,6 +485,10 @@ impl ClientShellState {
     ) {
         use crate::api::schema::{Method, TabTarget};
 
+        if action == ClientContextMenuAction::NewTab {
+            self.create_context_tab(workspace_id, outcome);
+            return;
+        }
         self.push_endpoint_method(
             Method::TabFocus(TabTarget {
                 tab_id: tab_id.clone(),
@@ -405,42 +496,6 @@ impl ClientShellState {
             outcome,
         );
         match action {
-            ClientContextMenuAction::NewTab => {
-                if self.config.prompt_new_tab_name {
-                    let default_name = (self
-                        .snapshot
-                        .as_deref()
-                        .map(|snapshot| {
-                            snapshot
-                                .tabs
-                                .iter()
-                                .filter(|tab| tab.workspace_id == workspace_id)
-                                .count()
-                        })
-                        .unwrap_or(0)
-                        + 1)
-                    .to_string();
-                    self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-                        title: "new tab",
-                        input: TextEditor::new(&default_name, true),
-                        target: ClientRenameTarget::NewTab {
-                            workspace_id,
-                            default_name,
-                        },
-                    }));
-                } else {
-                    self.push_endpoint_method(
-                        Method::TabCreate(crate::api::schema::TabCreateParams {
-                            workspace_id: Some(workspace_id),
-                            cwd: None,
-                            focus: true,
-                            label: None,
-                            env: Default::default(),
-                        }),
-                        outcome,
-                    );
-                }
-            }
             ClientContextMenuAction::Rename => {
                 let tab = self
                     .snapshot

@@ -101,7 +101,14 @@ impl ClientShellState {
             next.iter()
                 .any(|endpoint| &endpoint.endpoint_id == endpoint_id)
         });
+        let valid_fold_keys: HashSet<String> = next
+            .iter()
+            .map(|endpoint| endpoint.endpoint_id.storage_key())
+            .collect();
+        self.space_folds
+            .retain(|key, _| valid_fold_keys.contains(key));
         self.endpoints = next;
+        self.reconcile_sidebar_cursor();
     }
 
     pub(crate) fn select_unavailable_local(&mut self) {

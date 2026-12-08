@@ -201,6 +201,7 @@ fn space_folds_ignore_preferences_written_before_folds_were_saved() {
 fn toggling_space_heading_beside_scrollbar_persists_fold() {
     let prefs = TempPrefs::new("scrollbar");
     let mut state = prefs.state();
+    state.config.spaces.show_other_panes = true;
     let names = (1..=30)
         .map(|index| (format!("w{index}"), format!("space-{index}")))
         .collect::<Vec<_>>();
@@ -247,4 +248,43 @@ fn toggling_space_heading_beside_scrollbar_persists_fold() {
     click(&mut state, scrollbar.x - 1);
     assert!(state.folded_spaces.is_empty());
     assert!(saved_ids(&prefs.stored(), "local").is_empty());
+}
+
+#[test]
+fn clicking_agentless_space_without_other_panes_focuses_instead_of_folding() {
+    let prefs = TempPrefs::new("focus-agentless");
+    let mut state = prefs.state();
+    state.set_snapshot(spaces("boot-1", TWO));
+    state.set_pane_surface(surface());
+    state.compose(106, 24).unwrap();
+    let second = state
+        .hits
+        .workspaces
+        .iter()
+        .find(|hit| hit.workspace_id == "w2")
+        .unwrap()
+        .rect;
+    let outcome = state.handle_raw_events(vec![
+        RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: second.x + 1,
+            row: second.y,
+            modifiers: KeyModifiers::empty(),
+        }),
+        RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: second.x + 1,
+            row: second.y,
+            modifiers: KeyModifiers::empty(),
+        }),
+    ]);
+    assert!(state.folded_spaces.is_empty());
+    assert!(matches!(
+        &outcome.actions[..],
+        [ClientShellAction::Endpoint { request, .. }]
+        if matches!(
+            &request.method,
+            crate::api::schema::Method::WorkspaceFocus(target) if target.workspace_id == "w2"
+        )
+    ));
 }

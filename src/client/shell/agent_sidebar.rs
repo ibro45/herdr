@@ -359,9 +359,7 @@ fn agent_row_for(
             terminal_title: agent.terminal_title.as_deref(),
             terminal_title_stripped: agent.terminal_title_stripped.as_deref(),
             canonical_agent,
-            branch: tokens
-                .get(crate::workspace::PANE_BRANCH_TOKEN)
-                .map(String::as_str),
+            branch: agent.branch.as_deref(),
             tokens: &tokens,
         },
         state_text,
@@ -417,14 +415,12 @@ pub(super) fn render_agent_row(
             Style::default()
                 .fg(palette.text)
                 .add_modifier(Modifier::DIM)
-        } else {
-            secondary
-        };
-        let custom_style = if row.unified && index == 0 {
+        } else if row.unified {
             Style::default().fg(palette.text)
         } else {
             secondary
         };
+        let custom_style = secondary;
         let render_tokens = |tokens: &[crate::ui::ResolvedToken], width| {
             crate::ui::resolved_token_spans(
                 tokens,
@@ -455,32 +451,21 @@ fn aligned_metadata(
     width: usize,
     render: impl Fn(&[crate::ui::ResolvedToken], usize) -> Vec<Span<'static>>,
 ) -> Vec<Span<'static>> {
-    let (left, launcher) = match tokens.split_last() {
-        Some((token, left)) if matches!(token.kind, crate::ui::ResolvedTokenKind::Agent(_)) => {
-            (left, render(std::slice::from_ref(token), width))
-        }
-        _ => (tokens, Vec::new()),
+    let Some((token, left)) = tokens
+        .split_last()
+        .filter(|(token, _)| matches!(token.kind, crate::ui::ResolvedTokenKind::Agent(_)))
+    else {
+        return render(tokens, width);
     };
+    let launcher = render(std::slice::from_ref(token), width);
     let launcher_width = launcher.iter().map(Span::width).sum::<usize>();
     let left_limit = width.saturating_sub(launcher_width + 2 * usize::from(launcher_width > 0));
-    let mut spans = Vec::new();
-    let mut used = 0;
-    for token in left {
-        let gap = usize::from(used > 0);
-        let budget = left_limit.saturating_sub(used + gap);
-        if budget == 0 {
-            break;
-        }
-        let rendered = render(std::slice::from_ref(token), budget);
-        let rendered_width = rendered.iter().map(Span::width).sum::<usize>();
-        if rendered_width > 0 && rendered_width <= budget {
-            if gap > 0 {
-                spans.push(Span::raw(" "));
-            }
-            spans.extend(rendered);
-            used += gap + rendered_width;
-        }
-    }
+    let mut spans = if left.is_empty() || left_limit == 0 {
+        Vec::new()
+    } else {
+        render(left, left_limit)
+    };
+    let used = spans.iter().map(Span::width).sum::<usize>();
     if launcher_width > 0 {
         spans.push(Span::raw(
             " ".repeat(width.saturating_sub(used + launcher_width)),
@@ -529,7 +514,7 @@ mod tests {
         // The cwd exists only on the endpoint; the client never probes it.
         snapshot.panes[0].cwd = Some("/nonexistent/endpoint/checkout".into());
         snapshot.panes[0].foreground_cwd = snapshot.panes[0].cwd.clone();
-        let agent = |tokens: Vec<(String, String)>| crate::protocol::ClientShellAgent {
+        let agent = |branch: Option<&str>| crate::protocol::ClientShellAgent {
             pane_id: "pane_1".into(),
             workspace_id: "ws_1".into(),
             tab_id: "tab_1".into(),
@@ -539,14 +524,15 @@ mod tests {
             title: None,
             terminal_title: None,
             terminal_title_stripped: Some("Review".into()),
+            branch: branch.map(str::to_owned),
             agent_status: crate::api::schema::AgentStatus::Idle,
             state_change_seq: 0,
             state_labels: Vec::new(),
-            tokens,
+            tokens: Vec::new(),
             focused: false,
         };
 
-        let with_branch = agent(vec![("branch".into(), "feature/endpoint".into())]);
+        let with_branch = agent(Some("feature/endpoint"));
         let row = unified_agent_row(&snapshot, &with_branch, &config).unwrap();
         assert_eq!(
             row.rows[1],
@@ -574,8 +560,8 @@ mod tests {
 
         // Older endpoints and unknown checkouts send no branch: the cell
         // stays empty and the launcher keeps the right edge.
-        for tokens in [Vec::new(), vec![("branch".into(), String::new())]] {
-            let row = unified_agent_row(&snapshot, &agent(tokens), &config).unwrap();
+        for branch in [None, Some("")] {
+            let row = unified_agent_row(&snapshot, &agent(branch), &config).unwrap();
             assert_eq!(
                 row.rows[1],
                 vec![ResolvedToken {

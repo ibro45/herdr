@@ -314,7 +314,7 @@ impl<'a> NavigatorLayout<'a> {
     }
 }
 
-pub(super) fn next_blocked_pane(snapshot: &ClientShellSnapshot) -> Option<&str> {
+fn next_blocked_pane(snapshot: &ClientShellSnapshot) -> Option<&str> {
     let blocked = snapshot
         .agents
         .iter()
@@ -351,6 +351,61 @@ pub(super) fn next_blocked_pane(snapshot: &ClientShellSnapshot) -> Option<&str> 
         }
     }
     wrapped
+}
+
+pub(super) fn next_blocked_target(
+    endpoints: &[ClientShellEndpoint],
+    active_endpoint_id: &ClientEndpointId,
+    active_snapshot: Option<&ClientShellSnapshot>,
+) -> Option<(ClientEndpointId, String)> {
+    // Cycle blocked panes on the active machine first; fall back to other online machines
+    // only when no other blocked pane exists on the active machine.
+    if let Some(pane_id) = active_snapshot.and_then(next_blocked_pane) {
+        return Some((active_endpoint_id.clone(), pane_id.to_owned()));
+    }
+    let active_index = endpoints
+        .iter()
+        .position(|endpoint| endpoint.endpoint_id == *active_endpoint_id)
+        .unwrap_or(0);
+    let ordered = endpoints
+        .iter()
+        .skip(active_index + 1)
+        .chain(endpoints.iter().take(active_index));
+    for endpoint in ordered {
+        if endpoint.status != ClientEndpointStatus::Online {
+            continue;
+        }
+        let Some(snapshot) = endpoint.snapshot.as_deref() else {
+            continue;
+        };
+        let blocked = snapshot
+            .agents
+            .iter()
+            .filter(|agent| {
+                matches_navigator_filter(ClientNavigatorFilter::Blocked, agent.agent_status)
+            })
+            .map(|agent| agent.pane_id.as_str())
+            .collect::<HashSet<_>>();
+        if blocked.is_empty() {
+            continue;
+        }
+        let layout = NavigatorLayout::new(snapshot);
+        if let Some(pane) = super::sidebar::workspace_entries(snapshot, &HashSet::new())
+            .into_iter()
+            .filter_map(|entry| {
+                layout
+                    .tabs_by_workspace
+                    .get(snapshot.workspaces[entry.index].workspace_id.as_str())
+            })
+            .flatten()
+            .filter_map(|tab| layout.panes_by_tab.get(tab.tab_id.as_str()))
+            .flatten()
+            .find(|pane| blocked.contains(pane.pane_id.as_str()))
+        {
+            return Some((endpoint.endpoint_id.clone(), pane.pane_id.clone()));
+        }
+    }
+    None
 }
 
 pub(super) fn navigator_rows(

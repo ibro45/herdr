@@ -19,29 +19,61 @@ fn restore_mode_bar(
     }
 }
 
+fn render_sidebar_drop_rule(buffer: &mut Buffer, x: u16, y: u16, width: u16, style: Style) {
+    render::put_text(buffer, x, y, width, &"─".repeat(usize::from(width)), style);
+}
+
+fn swap_sidebar_rows(buffer: &mut Buffer, rect: Rect, first: u16, second: u16) {
+    let first = buffer.index_of(rect.x, first);
+    let second = buffer.index_of(rect.x, second);
+    for offset in 0..usize::from(rect.width) {
+        buffer.content.swap(first + offset, second + offset);
+    }
+}
+
 impl ClientShellState {
     fn render_workspace_drag_preview(&self, buffer: &mut Buffer) {
         let style = Style::default().fg(self.config.palette.accent);
         match &self.chrome_drag {
             Some(ClientChromeDrag::Workspace {
-                target: Some((_, row)),
-                ..
+                source_workspace_id,
+                target: Some((before_workspace_id, row)),
             }) => {
                 let body = self.hits.workspace_body;
-                if !self.hits.workspaces.is_empty()
-                    && (body.y.saturating_sub(1)..body.bottom()).contains(row)
+                if (body.y.saturating_sub(1)..=body.bottom()).contains(row)
+                    && self
+                        .workspace_move_method(source_workspace_id, before_workspace_id.as_deref())
+                        .is_some()
                 {
                     let width = body
                         .width
                         .saturating_sub(u16::from(!self.hits.workspace_scrollbar.is_empty()));
-                    render::put_text(
-                        buffer,
-                        body.x,
-                        *row,
-                        width,
-                        &"─".repeat(usize::from(width)),
-                        style,
-                    );
+                    if self.hits.unified_spaces {
+                        let before = before_workspace_id.as_ref().and_then(|id| {
+                            self.hits.workspaces.iter().find(|hit| {
+                                hit.endpoint_id == self.active_endpoint_id
+                                    && hit.workspace_id == *id
+                            })
+                        });
+                        let (y, height, after) = before.map_or_else(
+                            || {
+                                (
+                                    row.saturating_sub(1).max(body.y),
+                                    1,
+                                    *row > body.y,
+                                )
+                            },
+                            |hit| (hit.rect.y, hit.rect.height, false),
+                        );
+                        self.render_sidebar_insertion(
+                            buffer,
+                            Rect::new(body.x, y, width, height),
+                            after,
+                            0,
+                        );
+                    } else if *row < body.bottom() {
+                        render_sidebar_drop_rule(buffer, body.x, *row, width, style);
+                    }
                 }
             }
             Some(ClientChromeDrag::WorktreeSibling {
@@ -64,6 +96,89 @@ impl ClientShellState {
             }
             _ => {}
         }
+    }
+
+    fn render_sidebar_tab_drag_preview(&self, buffer: &mut Buffer) {
+        let Some(ClientChromeDrag::Tab {
+            tab_id,
+            workspace_id,
+            sidebar_point: Some(point),
+            ..
+        }) = &self.chrome_drag
+        else {
+            return;
+        };
+        let Some((_, group, after)) = self.sidebar_tab_drop_at(tab_id, workspace_id, *point) else {
+            return;
+        };
+        self.render_sidebar_insertion(buffer, group, after, 1);
+    }
+
+    fn render_sidebar_insertion(&self, buffer: &mut Buffer, group: Rect, after: bool, inset: u16) {
+        let body = self.hits.workspace_body;
+        if group.is_empty() || body.is_empty() {
+            return;
+        }
+        let palette = &self.config.palette;
+        let occupied = |y| {
+            self.hits
+                .sidebar_tab_groups
+                .iter()
+                .any(|(rect, _)| (rect.y..rect.bottom()).contains(&y))
+                || self
+                    .hits
+                    .workspaces
+                    .iter()
+                    .any(|hit| (hit.rect.y..hit.rect.bottom()).contains(&y))
+        };
+        let boundary = if after { group.bottom() } else { group.y };
+        let row = if !after && boundary > body.y && !occupied(boundary - 1) {
+            boundary - 1
+        } else if boundary >= body.y && boundary < body.bottom() && !occupied(boundary) {
+            boundary
+        } else {
+            // Open a gap in the painted rows only. Hit testing stays on the stable layout.
+            let free_below = (boundary..body.bottom()).find(|&y| !occupied(y));
+            let shift_up =
+                free_below.is_none() && boundary > body.y && group.bottom() == body.bottom();
+            let (row, end) = if shift_up {
+                (
+                    boundary - 1,
+                    (body.y..boundary)
+                        .rev()
+                        .find(|&y| !occupied(y))
+                        .unwrap_or(body.y),
+                )
+            } else {
+                (
+                    boundary.clamp(body.y, body.bottom().saturating_sub(1)),
+                    free_below.unwrap_or_else(|| body.bottom().saturating_sub(1)),
+                )
+            };
+            if shift_up {
+                for y in end..row {
+                    swap_sidebar_rows(buffer, group, y, y + 1);
+                }
+            } else {
+                for y in (row..end).rev() {
+                    swap_sidebar_rows(buffer, group, y, y + 1);
+                }
+            }
+            row
+        };
+        for x in group.x..group.right() {
+            if let Some(cell) = buffer.cell_mut((x, row)) {
+                cell.reset();
+                cell.set_bg(palette.sidebar_bg);
+            }
+        }
+        render_sidebar_drop_rule(
+            buffer,
+            group.x + inset,
+            row,
+            group.width.saturating_sub(inset),
+            Style::default().fg(palette.accent),
+        );
     }
 
     fn compose_unavailable(&mut self, cols: u16, rows: u16) -> FrameData {
@@ -291,6 +406,7 @@ impl ClientShellState {
         );
         self.refresh_scrolled_workspace_drag_target();
         self.render_workspace_drag_preview(&mut buffer);
+        self.render_sidebar_tab_drag_preview(&mut buffer);
         let snapshot = self.snapshot.as_deref()?;
         let surface = self.pane_surface.as_ref()?;
         self.hits.panes = surface

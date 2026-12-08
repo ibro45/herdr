@@ -574,6 +574,31 @@ row_gap = 3
     }
 
     #[test]
+    fn parses_agent_branch_and_unified_space_flags() {
+        let config: crate::config::Config = toml::from_str(
+            r##"
+[ui.sidebar.agents]
+rows = [["state_icon", "terminal_title_stripped"], [{ token = "branch", fg = "#89b4fa", dim = true }, "agent"]]
+
+[ui.sidebar.spaces]
+unified_tree = true
+show_other_panes = true
+"##,
+        )
+        .expect("unified sidebar and agent branch config");
+
+        assert!(config.ui.sidebar.spaces.unified_tree);
+        assert!(config.ui.sidebar.spaces.show_other_panes);
+        assert_eq!(
+            config.ui.sidebar.agents.rows[1][0].parts().0,
+            &AgentSidebarToken::Branch
+        );
+        let style = config.ui.sidebar.agents.rows[1][0].parts().1;
+        assert_eq!(style.dim, Some(true));
+        assert!(style.fg.is_some());
+    }
+
+    #[test]
     fn parses_occurrence_styles_without_changing_plain_tokens() {
         let config: crate::config::Config = toml::from_str(
             r##"

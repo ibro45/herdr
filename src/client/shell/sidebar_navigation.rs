@@ -14,10 +14,10 @@ impl SidebarCursor {
         }
         match (&self.target, child) {
             (ClientEndpointFocusTarget::Workspace(_), None) => true,
-            (ClientEndpointFocusTarget::Pane(id), Some(SpaceChild::Agent(row))) => {
+            (ClientEndpointFocusTarget::Pane(id), Some(SpaceChild::Agent(row, _))) => {
                 id == &row.pane_id
             }
-            (ClientEndpointFocusTarget::Pane(id), Some(SpaceChild::Pane(pane))) => {
+            (ClientEndpointFocusTarget::Pane(id), Some(SpaceChild::Pane(pane, _))) => {
                 id == &pane.pane_id
             }
             (ClientEndpointFocusTarget::Tab(id), Some(SpaceChild::Tab(tab))) => id == &tab.tab_id,
@@ -36,13 +36,22 @@ impl ClientShellState {
         })
     }
 
-    fn unified_sidebar_visible(&self) -> bool {
+    pub(super) fn unified_sidebar_visible(&self) -> bool {
         self.config.spaces.unified_tree
             && !self.sidebar_collapsed
             && !self.multi_endpoint_active()
             && self
                 .last_composed_size
                 .is_none_or(|(cols, rows)| !self.layout(cols, rows).sidebar.is_empty())
+    }
+
+    pub(super) fn reconcile_sidebar_cursor(&mut self) {
+        if self.sidebar_cursor.is_some() && !self.unified_sidebar_visible() {
+            self.sidebar_cursor = None;
+            if self.mode == ClientShellMode::Navigate && self.navigate_workspace_id.is_none() {
+                self.navigate_workspace_id = self.focused_navigation_target();
+            }
+        }
     }
 
     fn sidebar_rows<'a>(
@@ -109,8 +118,21 @@ impl ClientShellState {
             {
                 self.workspace_scroll.min(rows.len() - 1)
             }
-            None if delta < 0 => rows.len() - 1,
-            None => 0,
+            None => {
+                if let Some(heading) = cursor.and_then(|cursor| {
+                    rows.iter().position(|(entry, child)| {
+                        child.is_none()
+                            && snapshot.workspaces[entry.index].workspace_id
+                                == cursor.workspace.workspace_id
+                    })
+                }) {
+                    (heading as isize + delta).rem_euclid(rows.len() as isize) as usize
+                } else if delta < 0 {
+                    rows.len() - 1
+                } else {
+                    0
+                }
+            }
         };
         let (entry, child) = &rows[index];
         let workspace_id = &snapshot.workspaces[entry.index].workspace_id;
@@ -119,8 +141,8 @@ impl ClientShellState {
         };
         let target = match child {
             None => ClientEndpointFocusTarget::Workspace(workspace_id.clone()),
-            Some(SpaceChild::Agent(row)) => ClientEndpointFocusTarget::Pane(row.pane_id.clone()),
-            Some(SpaceChild::Pane(pane)) => ClientEndpointFocusTarget::Pane(pane.pane_id.clone()),
+            Some(SpaceChild::Agent(row, _)) => ClientEndpointFocusTarget::Pane(row.pane_id.clone()),
+            Some(SpaceChild::Pane(pane, _)) => ClientEndpointFocusTarget::Pane(pane.pane_id.clone()),
             Some(SpaceChild::Tab(tab)) => ClientEndpointFocusTarget::Tab(tab.tab_id.clone()),
         };
         self.sidebar_cursor = Some(SidebarCursor {
@@ -139,8 +161,23 @@ impl ClientShellState {
     ) {
         if let ClientEndpointFocusTarget::Workspace(workspace_id) = target {
             if endpoint_id == self.active_endpoint_id {
-                self.toggle_space_fold(workspace_id);
-                outcome.repaint = true;
+                let foldable = self.folded_spaces.contains(&workspace_id)
+                    || self.snapshot.as_deref().is_some_and(|snapshot| {
+                        sidebar::workspace_has_children(snapshot, &workspace_id, &self.config)
+                    });
+                if foldable {
+                    self.toggle_space_fold(workspace_id);
+                    outcome.repaint = true;
+                } else {
+                    if self.mode == ClientShellMode::Navigate && self.sidebar_cursor.is_some() {
+                        self.cancel_navigate(outcome);
+                    }
+                    self.focus_or_activate(
+                        endpoint_id,
+                        ClientEndpointFocusTarget::Workspace(workspace_id),
+                        outcome,
+                    );
+                }
             }
         } else {
             if self.mode == ClientShellMode::Navigate && self.sidebar_cursor.is_some() {

@@ -318,6 +318,18 @@ fn next_needs_input_uses_grouped_order_on_the_active_endpoint() {
     local.revision += 1;
     local.agents.clear();
     state.set_snapshot(Box::new(local));
+    assert!(matches!(
+        next_blocked(&mut state).actions.as_slice(),
+        [ClientShellAction::ActivateEndpoint {
+            endpoint_id,
+            target: Some(ClientEndpointFocusTarget::Pane(pane_id)),
+        }] if *endpoint_id == remote && pane_id == "pane_1"
+    ));
+    let mut remote_clear = snapshot();
+    remote_clear.boot_id = "remote-boot".into();
+    remote_clear.revision = 2;
+    remote_clear.agents.clear();
+    state.set_endpoint_snapshot(&remote, Box::new(remote_clear));
     assert!(next_blocked(&mut state).actions.is_empty());
 }
 
@@ -1340,12 +1352,22 @@ fn last_pane_returns_after_cross_workspace_or_tab_focus() {
                 .find(|(_, id)| id == "pane_2")
                 .unwrap()
                 .0;
-            state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: rect.x,
-                row: rect.y,
-                modifiers: KeyModifiers::empty(),
-            })])
+            state.handle_raw_events(
+                [
+                    MouseEventKind::Down(MouseButton::Left),
+                    MouseEventKind::Up(MouseButton::Left),
+                ]
+                .into_iter()
+                .map(|kind| {
+                    RawInputEvent::Mouse(crossterm::event::MouseEvent {
+                        kind,
+                        column: rect.x,
+                        row: rect.y,
+                        modifiers: KeyModifiers::empty(),
+                    })
+                })
+                .collect(),
+            )
         };
         assert!(focus.actions.iter().any(|action| matches!(action,
             ClientShellAction::Endpoint { endpoint_id: ClientEndpointId::Local, request, .. }
@@ -1375,4 +1397,55 @@ fn last_pane_returns_after_cross_workspace_or_tab_focus() {
             .iter()
             .all(|action| !matches!(action, ClientShellAction::Endpoint { .. })));
     }
+}
+
+#[test]
+fn next_needs_input_jumps_across_online_remote_endpoints() {
+    use crate::client::endpoint::{ProfileId, SavedSshEndpoint};
+
+    let mut config = Config::default();
+    config.keys.next_needs_input = crate::config::BindingConfig::One("prefix+i".into());
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let profile = SavedSshEndpoint {
+        id: ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+        label: "Build".into(),
+        target: "dev@build".into(),
+        session: "agents".into(),
+        enabled: true,
+    };
+    let remote_id = ClientEndpointId::Ssh(profile.id.clone());
+    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_status(&ClientEndpointId::Local, ClientEndpointStatus::Online);
+    state.set_endpoint_status(&remote_id, ClientEndpointStatus::Online);
+    state.set_endpoint_snapshot(&ClientEndpointId::Local, Box::new(snapshot()));
+    let mut remote = snapshot();
+    remote.boot_id = "remote-boot".into();
+    remote.agents.push(ClientShellAgent {
+        pane_id: "pane_1".into(),
+        workspace_id: "ws_1".into(),
+        tab_id: "tab_1".into(),
+        name: Some("remote-claude".into()),
+        display_agent: None,
+        agent: Some("claude".into()),
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        branch: None,
+        agent_status: AgentStatus::Blocked,
+        state_change_seq: 1,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: false,
+    });
+    state.set_endpoint_snapshot(&remote_id, Box::new(remote));
+    state.set_pane_surface(surface());
+
+    let outcome = state.handle_input_bytes(b"\x02i");
+    assert!(matches!(
+        &outcome.actions[..],
+        [ClientShellAction::ActivateEndpoint {
+            endpoint_id,
+            target: Some(ClientEndpointFocusTarget::Pane(pane_id)),
+        }] if *endpoint_id == remote_id && pane_id == "pane_1"
+    ));
 }

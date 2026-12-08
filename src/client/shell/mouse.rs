@@ -454,6 +454,121 @@ impl ClientShellState {
         ((pointer + grab_offset - origin) as f32 / f32::from(length.max(1))).clamp(0.1, 0.9)
     }
 
+    pub(super) fn sidebar_tab_drop_at(
+        &self,
+        tab_id: &str,
+        workspace_id: &str,
+        point: (u16, u16),
+    ) -> Option<(usize, Rect, bool)> {
+        if self
+            .hits
+            .workspaces
+            .iter()
+            .any(|hit| super::contains(hit.rect, point))
+            || !super::contains(self.hits.workspace_body, point)
+        {
+            return None;
+        }
+        let (group, target_id) = self
+            .hits
+            .sidebar_tab_groups
+            .iter()
+            .find(|(rect, _)| super::contains(*rect, point))
+            .or_else(|| {
+                self.hits.sidebar_tab_groups.iter().find(|(rect, _)| {
+                    (rect.x..rect.right()).contains(&point.0) && point.1 == rect.bottom()
+                })
+            })?;
+        let snapshot = self.snapshot.as_deref()?;
+        let index = snapshot
+            .tabs
+            .iter()
+            .filter(|tab| tab.workspace_id == workspace_id)
+            .position(|tab| tab.tab_id == *target_id)?;
+        let after = point.1 - group.y >= group.height / 2 + group.height % 2;
+        // A one-line terminal row still offers both sides of the drop.
+        let after = after || (group.height == 1 && point.0 - group.x >= group.width / 2);
+        let insert_index = index + usize::from(after);
+        if !self.sidebar_tab_drop_changes_visible_order(
+            snapshot,
+            tab_id,
+            target_id,
+            workspace_id,
+            after,
+        ) {
+            return None;
+        }
+        self.tab_drop_changes_order(tab_id, workspace_id, insert_index)
+            .then_some((insert_index, *group, after))
+    }
+
+    fn sidebar_tab_drop_changes_visible_order(
+        &self,
+        snapshot: &ClientShellSnapshot,
+        source_tab_id: &str,
+        target_tab_id: &str,
+        workspace_id: &str,
+        after: bool,
+    ) -> bool {
+        if self.config.spaces.show_other_panes {
+            return true;
+        }
+        let agent_tabs: HashSet<&str> = snapshot
+            .agents
+            .iter()
+            .filter(|agent| agent.workspace_id == workspace_id)
+            .map(|agent| agent.tab_id.as_str())
+            .collect();
+        let visible_tabs: Vec<&str> = snapshot
+            .tabs
+            .iter()
+            .filter(|tab| {
+                tab.workspace_id == workspace_id && agent_tabs.contains(tab.tab_id.as_str())
+            })
+            .map(|tab| tab.tab_id.as_str())
+            .collect();
+        let Some(source) = visible_tabs.iter().position(|id| *id == source_tab_id) else {
+            return false;
+        };
+        let Some(target) = visible_tabs.iter().position(|id| *id == target_tab_id) else {
+            return false;
+        };
+        let insert = target + usize::from(after);
+        insert != source && insert != source + 1
+    }
+
+    fn tab_drop_changes_order(
+        &self,
+        tab_id: &str,
+        workspace_id: &str,
+        insert_index: usize,
+    ) -> bool {
+        self.snapshot
+            .as_deref()
+            .and_then(|snapshot| {
+                snapshot
+                    .tabs
+                    .iter()
+                    .filter(|tab| tab.workspace_id == workspace_id)
+                    .position(|tab| tab.tab_id == tab_id)
+            })
+            .is_some_and(|source| insert_index != source && insert_index != source + 1)
+    }
+
+    fn tab_bar_drop_at(
+        &self,
+        tab_id: &str,
+        workspace_id: &str,
+        point: (u16, u16),
+    ) -> Option<usize> {
+        if self.snapshot.as_deref()?.focused_workspace_id.as_deref() != Some(workspace_id) {
+            return None;
+        }
+        let insert_index = self.tab_drop_index_at(point)?;
+        self.tab_drop_changes_order(tab_id, workspace_id, insert_index)
+            .then_some(insert_index)
+    }
+
     fn tab_drop_index_at(&self, point: (u16, u16)) -> Option<usize> {
         let snapshot = self.snapshot.as_deref()?;
         let workspace_id = snapshot.focused_workspace_id.as_deref()?;
@@ -586,7 +701,14 @@ impl ClientShellState {
         if self.overlay.is_none()
             && matches!(
                 self.chrome_drag,
-                Some(ClientChromeDrag::Workspace { .. } | ClientChromeDrag::WorktreeSibling { .. })
+                Some(
+                    ClientChromeDrag::Workspace { .. }
+                        | ClientChromeDrag::WorktreeSibling { .. }
+                        | ClientChromeDrag::Tab {
+                            sidebar_point: Some(_),
+                            ..
+                        }
+                )
             )
         {
             if let Some(next) = self.next_workspace_drag_scroll(point) {
@@ -707,8 +829,13 @@ impl ClientShellState {
                     .get(entry.index)
                     .map(|workspace| workspace.workspace_id.clone())
             });
-            let row = last_hit.rect.bottom();
-            if row < self.hits.new_workspace.y {
+            let row = self
+                .visible_workspace_block(&last_hit.workspace_id)
+                .unwrap_or(last_hit.rect)
+                .bottom();
+            if row < self.hits.new_workspace.y
+                || (self.hits.unified_spaces && row <= self.hits.new_workspace.y)
+            {
                 slots.push((before, row));
             }
         }
@@ -719,7 +846,7 @@ impl ClientShellState {
             .map(|(_, target)| target)
     }
 
-    fn workspace_move_method(
+    pub(super) fn workspace_move_method(
         &self,
         source_workspace_id: &str,
         before_workspace_id: Option<&str>,
@@ -785,6 +912,24 @@ impl ClientShellState {
                 .collect::<Vec<_>>();
             if before_workspace_id.is_some_and(|target| workspace_ids.iter().any(|id| id == target))
             {
+                return None;
+            }
+            let current_order = snapshot
+                .workspaces
+                .iter()
+                .map(|workspace| workspace.workspace_id.as_str());
+            let mut desired_order = current_order
+                .clone()
+                .filter(|id| !workspace_ids.iter().any(|moved| moved == id))
+                .collect::<Vec<_>>();
+            let insert_index = before_workspace_id
+                .and_then(|target| desired_order.iter().position(|id| *id == target))
+                .unwrap_or(desired_order.len());
+            desired_order.splice(
+                insert_index..insert_index,
+                workspace_ids.iter().map(String::as_str),
+            );
+            if current_order.eq(desired_order) {
                 return None;
             }
             Some(crate::api::schema::Method::WorkspaceMoveBlock(
@@ -1007,6 +1152,9 @@ impl ClientShellState {
             }
         }
         if !self.replaying_url_click
+            && self.workspace_press.is_none()
+            && self.tab_press.is_none()
+            && self.chrome_drag.is_none()
             && matches!(
                 mouse.kind,
                 MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
@@ -1351,14 +1499,29 @@ impl ClientShellState {
                     }
                     return;
                 }
-                Some(ClientChromeDrag::Tab { .. }) => {
-                    let insert_index = self.tab_drop_index_at(point);
+                Some(ClientChromeDrag::Tab {
+                    tab_id,
+                    workspace_id,
+                    sidebar_point,
+                    ..
+                }) => {
+                    let sidebar = sidebar_point.is_some();
+                    let insert_index = if sidebar {
+                        None
+                    } else {
+                        self.tab_bar_drop_at(tab_id, workspace_id, point)
+                    };
                     if let Some(ClientChromeDrag::Tab {
                         insert_index: current,
+                        sidebar_point,
                         ..
                     }) = self.chrome_drag.as_mut()
                     {
                         *current = insert_index;
+                        *sidebar_point = sidebar.then_some(point);
+                    }
+                    if sidebar {
+                        self.update_workspace_drag_autoscroll(point);
                     }
                     outcome.repaint = true;
                     return;
@@ -1415,14 +1578,21 @@ impl ClientShellState {
                     .abs_diff(press.start_column)
                     .max(mouse.row.abs_diff(press.start_row));
                 if delta >= 1 {
-                    if let Some(insert_index) = self.tab_drop_index_at(point) {
-                        self.chrome_drag = Some(ClientChromeDrag::Tab {
-                            tab_id: press.tab_id.clone(),
-                            workspace_id: press.workspace_id.clone(),
-                            insert_index: Some(insert_index),
-                        });
-                        outcome.repaint = true;
+                    let sidebar = press.sidebar_target.is_some();
+                    self.chrome_drag = Some(ClientChromeDrag::Tab {
+                        tab_id: press.tab_id.clone(),
+                        workspace_id: press.workspace_id.clone(),
+                        insert_index: if sidebar {
+                            None
+                        } else {
+                            self.tab_bar_drop_at(&press.tab_id, &press.workspace_id, point)
+                        },
+                        sidebar_point: sidebar.then_some(point),
+                    });
+                    if sidebar {
+                        self.update_workspace_drag_autoscroll(point);
                     }
+                    outcome.repaint = true;
                 }
                 return;
             }
@@ -1436,29 +1606,21 @@ impl ClientShellState {
                     ClientChromeDrag::Tab {
                         tab_id,
                         workspace_id,
+                        sidebar_point,
                         ..
                     } => {
-                        let insert_index = self.tab_drop_index_at(point);
-                        let valid_drop = self.snapshot.as_deref().is_some_and(|snapshot| {
-                            snapshot.focused_workspace_id.as_deref() == Some(workspace_id.as_str())
-                                && snapshot.tabs.iter().any(|tab| {
-                                    tab.tab_id == tab_id && tab.workspace_id == workspace_id
-                                })
-                                && insert_index.is_some_and(|index| {
-                                    index
-                                        <= snapshot
-                                            .tabs
-                                            .iter()
-                                            .filter(|tab| tab.workspace_id == workspace_id)
-                                            .count()
-                                })
-                        });
-                        if valid_drop {
+                        let insert_index = if sidebar_point.is_some() {
+                            self.sidebar_tab_drop_at(&tab_id, &workspace_id, point)
+                                .map(|(index, _, _)| index)
+                        } else {
+                            self.tab_bar_drop_at(&tab_id, &workspace_id, point)
+                        };
+                        if let Some(insert_index) = insert_index {
                             self.push_endpoint_method(
                                 crate::api::schema::Method::TabMove(
                                     crate::api::schema::TabMoveParams {
                                         tab_id,
-                                        insert_index: insert_index.unwrap_or_default(),
+                                        insert_index,
                                     },
                                 ),
                                 outcome,
@@ -1579,6 +1741,16 @@ impl ClientShellState {
                 return;
             }
             if let Some(press) = self.tab_press.take() {
+                if let Some(target) = press.sidebar_target {
+                    if self.sidebar_child_target_at(point).as_ref() == Some(&target) {
+                        self.activate_sidebar_target(
+                            self.active_endpoint_id.clone(),
+                            target,
+                            outcome,
+                        );
+                    }
+                    return;
+                }
                 self.push_endpoint_method(
                     crate::api::schema::Method::TabFocus(crate::api::schema::TabTarget {
                         tab_id: press.tab_id,
@@ -2148,6 +2320,7 @@ impl ClientShellState {
                 self.word_selection_gesture = None;
                 let previous_pane_click = self.last_pane_click.take();
                 self.workspace_press = None;
+                self.workspace_drag_autoscroll = None;
                 self.tab_press = None;
                 self.chrome_drag = None;
                 // The toggle is painted over the agent scrollbar's last cell.
@@ -2254,12 +2427,7 @@ impl ClientShellState {
                     return;
                 }
                 if super::contains(self.hits.new_workspace, point) {
-                    self.record_binding(
-                        crate::input::KeybindMatch::Action(
-                            crate::input::KeybindAction::NewWorkspace,
-                        ),
-                        outcome,
-                    );
+                    self.open_sidebar_new_menu(outcome);
                     return;
                 }
                 if super::contains(self.hits.new_tab, point) {
@@ -2297,11 +2465,37 @@ impl ClientShellState {
                 }
                 if self.hits.unified_spaces {
                     if let Some(target) = self.sidebar_child_target_at(point) {
-                        self.activate_sidebar_target(
-                            self.active_endpoint_id.clone(),
-                            target,
-                            outcome,
-                        );
+                        let tab = self
+                            .config
+                            .mouse_capture
+                            .then(|| {
+                                let (_, id) = self
+                                    .hits
+                                    .sidebar_tab_groups
+                                    .iter()
+                                    .find(|(rect, _)| super::contains(*rect, point))?;
+                                self.snapshot
+                                    .as_deref()?
+                                    .tabs
+                                    .iter()
+                                    .find(|tab| tab.tab_id == *id)
+                            })
+                            .flatten();
+                        if let Some(tab) = tab {
+                            self.tab_press = Some(ClientTabPress {
+                                sidebar_target: Some(target),
+                                tab_id: tab.tab_id.clone(),
+                                workspace_id: tab.workspace_id.clone(),
+                                start_column: mouse.column,
+                                start_row: mouse.row,
+                            });
+                        } else {
+                            self.activate_sidebar_target(
+                                self.active_endpoint_id.clone(),
+                                target,
+                                outcome,
+                            );
+                        }
                         return;
                     }
                 }
@@ -2346,6 +2540,7 @@ impl ClientShellState {
                                     .iter()
                                     .find(|tab| tab.tab_id == *tab_id)?;
                                 Some(ClientTabPress {
+                                    sidebar_target: None,
                                     tab_id: tab.tab_id.clone(),
                                     workspace_id: tab.workspace_id.clone(),
                                     start_column: mouse.column,

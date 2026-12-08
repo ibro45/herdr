@@ -1,15 +1,5 @@
 use super::*;
 
-fn client_spaces_config(config: &Config) -> SpacesSidebarConfig {
-    let mut spaces = config.ui.sidebar.spaces.clone();
-    // Permit the fork client to use its sidebar with an unmodified server's config.
-    if std::env::var("HERDR_UNIFIED_SIDEBAR").as_deref() == Ok("1") {
-        spaces.unified_tree = true;
-        spaces.show_other_panes = true;
-    }
-    spaces
-}
-
 pub(super) fn merged_config_diagnostic(
     local: Option<&str>,
     endpoint: Option<&str>,
@@ -117,6 +107,7 @@ impl ClientShellState {
                     self.config.agent_panel_sort = agent_panel_sort;
                 }
                 self.set_local_config_diagnostic(self.config.local_config_diagnostic(&diagnostics));
+                self.reconcile_sidebar_cursor();
                 if let Some(snapshot) = self.snapshot.as_deref() {
                     let profile = snapshot.server_keybindings_toml.clone();
                     let commands = snapshot.commands.clone();
@@ -130,6 +121,7 @@ impl ClientShellState {
             }
             Err(diagnostics) => {
                 self.set_local_config_diagnostic(self.config.local_config_diagnostic(&diagnostics));
+                self.reconcile_sidebar_cursor();
             }
         }
         self.reconcile_input_source();
@@ -148,7 +140,7 @@ impl ClientShellConfig {
             mobile_width_threshold: config.ui.mobile_width_threshold,
             tab_bar_position: config.ui.tab_bar_position,
             hide_tab_bar_when_single_tab: config.ui.hide_tab_bar_when_single_tab,
-            spaces: client_spaces_config(config),
+            spaces: config.ui.sidebar.spaces.clone(),
             agents: config.ui.sidebar.agents.clone(),
             agent_panel_sort: config.ui.agent_panel_sort,
             status_indicators: config.ui.status_indicators,
@@ -375,7 +367,7 @@ impl ClientShellConfig {
                 self.mobile_width_threshold = ui.mobile_width_threshold;
                 self.tab_bar_position = ui.tab_bar_position;
                 self.hide_tab_bar_when_single_tab = ui.hide_tab_bar_when_single_tab;
-                self.spaces = client_spaces_config(config);
+                self.spaces = ui.sidebar.spaces.clone();
                 self.agents = ui.sidebar.agents.clone();
                 self.agent_panel_sort = ui.agent_panel_sort;
                 self.status_indicators = ui.status_indicators;
@@ -501,6 +493,42 @@ mod tests {
     use crossterm::event::{KeyCode, KeyModifiers};
 
     use super::*;
+
+    #[test]
+    fn live_reload_updates_unified_tree_and_show_other_panes() {
+        let parse = |toml_str| {
+            let config: Config = toml::from_str(toml_str).unwrap();
+            config
+        };
+        let mut shell = ClientShellConfig::from_config(&parse(
+            "[ui.sidebar.spaces]\nunified_tree = true\n",
+        ));
+        assert!(shell.spaces.unified_tree);
+        assert!(!shell.spaces.show_other_panes);
+
+        for (toml_str, unified, show_other) in [
+            (
+                "[ui.sidebar.spaces]\nunified_tree = true\nshow_other_panes = true\n",
+                true,
+                true,
+            ),
+            (
+                "[ui.sidebar.spaces]\nunified_tree = true\nshow_other_panes = false\n",
+                true,
+                false,
+            ),
+            (
+                "[ui.sidebar.spaces]\nunified_tree = false\nshow_other_panes = false\n",
+                false,
+                false,
+            ),
+        ] {
+            let diagnostics = shell.apply_live_config(&parse(toml_str), &[], &[]);
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            assert_eq!(shell.spaces.unified_tree, unified);
+            assert_eq!(shell.spaces.show_other_panes, show_other);
+        }
+    }
 
     #[test]
     fn live_reload_applies_client_owned_sections() {

@@ -156,27 +156,27 @@ pub(super) fn snapshot_with_completions(
             let focused = focused_pane_id.as_deref() == Some(pane_id.as_str());
             let mut state_labels = agent.state_labels.into_iter().collect::<Vec<_>>();
             state_labels.sort_by(|left, right| left.0.cmp(&right.0));
-            let explicit_branch = agent
-                .tokens
-                .contains_key(crate::workspace::PANE_BRANCH_TOKEN);
             let mut tokens = agent.tokens.into_iter().collect::<Vec<_>>();
-            // An explicit metadata token wins; otherwise project the cached
-            // background probe, only while it matches the pane's current cwd.
-            if let Some(branch) = agent
-                .foreground_cwd
-                .as_deref()
-                .or(agent.cwd.as_deref())
-                .filter(|_| !explicit_branch)
-                .and_then(|cwd| {
-                    app.cached_pane_git_branch(&agent.terminal_id, std::path::Path::new(cwd))
-                })
-            {
-                tokens.push((
-                    crate::workspace::PANE_BRANCH_TOKEN.to_owned(),
-                    branch.to_owned(),
-                ));
-            }
             tokens.sort_by(|left, right| left.0.cmp(&right.0));
+            // An explicit `branch` metadata token takes precedence over the
+            // cached background Git probe (which applies only while the pane's
+            // current directory matches the probed cwd).
+            let branch = tokens
+                .iter()
+                .find_map(|(key, value)| (key == "branch").then(|| value.clone()))
+                .or_else(|| {
+                    agent
+                        .foreground_cwd
+                        .as_deref()
+                        .or(agent.cwd.as_deref())
+                        .and_then(|cwd| {
+                            app.cached_pane_git_branch(
+                                &agent.terminal_id,
+                                std::path::Path::new(cwd),
+                            )
+                        })
+                        .map(str::to_owned)
+                });
             protocol::ClientShellAgent {
                 pane_id,
                 workspace_id: agent.workspace_id,
@@ -187,6 +187,7 @@ pub(super) fn snapshot_with_completions(
                 title: agent.title,
                 terminal_title: agent.terminal_title,
                 terminal_title_stripped: agent.terminal_title_stripped,
+                branch,
                 agent_status: agent.agent_status,
                 state_change_seq: agent.state_change_seq,
                 state_labels,
@@ -736,9 +737,9 @@ mod tests {
             .all(|runtime| runtime.test_scroll_metrics_reads() == 1));
     }
 
-    /// Regression: a client whose agent rows show `branch` (or the
-    /// `$space_dock_branch` preset) must receive it from a server whose own
-    /// sidebar config shows no branch. Runs the real background refresh.
+    /// Regression: a client whose agent rows show `branch` must receive it from
+    /// a server whose own sidebar config shows no branch. Runs the real
+    /// background refresh.
     #[tokio::test(flavor = "current_thread")]
     async fn snapshot_carries_agent_branch_without_server_branch_config() {
         let base = std::env::temp_dir().join(format!(
@@ -840,10 +841,11 @@ mod tests {
                 .iter()
                 .find(|agent| agent.pane_id == public)
                 .unwrap();
-            assert!(agent.tokens.contains(&(
-                crate::workspace::PANE_BRANCH_TOKEN.to_owned(),
-                "feature/endpoint".to_owned()
-            )));
+            assert_eq!(agent.branch.as_deref(), Some("feature/endpoint"));
+            assert!(
+                agent.tokens.iter().all(|(key, _)| key != "branch"),
+                "probed branch must not pollute custom $branch tokens"
+            );
         }
         std::fs::remove_dir_all(base).unwrap();
     }
@@ -894,10 +896,7 @@ mod tests {
             .unwrap()
             .metadata_tokens
             .patch(
-                std::collections::HashMap::from([(
-                    crate::workspace::PANE_BRANCH_TOKEN.to_owned(),
-                    Some("override".to_owned()),
-                )]),
+                std::collections::HashMap::from([("branch".to_owned(), Some("override".to_owned()))]),
                 None,
                 std::time::Instant::now(),
             );
@@ -914,21 +913,16 @@ mod tests {
                     .iter()
                     .find(|agent| agent.pane_id == public)
                     .unwrap();
-                agent
-                    .tokens
-                    .iter()
-                    .filter(|(key, _)| key == crate::workspace::PANE_BRANCH_TOKEN)
-                    .map(|(_, value)| value.clone())
-                    .collect::<Vec<_>>()
+                agent.branch.clone()
             })
         };
         let cache_before = app.git_status_cache.clone();
         assert_eq!(
             branches(&app),
             [
-                vec!["feature/remote".to_owned()],
-                vec!["override".to_owned()],
-                Vec::new(),
+                Some("feature/remote".to_owned()),
+                Some("override".to_owned()),
+                None,
             ]
         );
         // Serializing snapshots only reads cached results.

@@ -391,6 +391,13 @@ impl ClientShellState {
         let Some(workspace_id) = snapshot.focused_workspace_id.clone() else {
             return;
         };
+        self.open_new_tab_overlay_for(workspace_id);
+    }
+
+    pub(super) fn open_new_tab_overlay_for(&mut self, workspace_id: String) {
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return;
+        };
         let default_name = (snapshot
             .tabs
             .iter()

@@ -1,11 +1,17 @@
+use super::unified_sidebar::{
+    folded_summaries, ordinary_pane_label, record_sidebar_tab_hit, render_pane_highlight,
+    render_sidebar_cursor, render_unified_heading, FoldedSummary,
+};
+pub(in crate::client::shell) use super::unified_sidebar::{
+    space_rows, workspace_has_children, SpaceChild,
+};
 use super::*;
-use crate::api::schema::AgentStatus;
 use ratatui::{
     text::Line,
     widgets::{Paragraph, Widget},
 };
 
-fn workspace_selection_background(palette: &Palette) -> ratatui::style::Color {
+pub(super) fn workspace_selection_background(palette: &Palette) -> ratatui::style::Color {
     if palette.selection_bg == ratatui::style::Color::Reset {
         palette.active_row_bg
     } else {
@@ -234,105 +240,6 @@ pub(crate) fn render_collapsed_sidebar(
     );
 }
 
-pub(in crate::client::shell) enum SpaceChild<'a> {
-    Agent(super::super::agent_sidebar::AgentRow),
-    Pane(&'a crate::protocol::ClientShellPane),
-    Tab(&'a ClientShellTab),
-}
-
-const FOLDED_STATUSES: [AgentStatus; 3] = [
-    AgentStatus::Blocked,
-    AgentStatus::Working,
-    AgentStatus::Done,
-];
-
-#[derive(Default)]
-struct FoldedSummary {
-    panes: usize,
-    statuses: [usize; FOLDED_STATUSES.len()],
-}
-
-fn render_pane_highlight(buffer: &mut Buffer, rect: Rect, indent: u16, palette: &Palette) {
-    if indent == 0 {
-        return;
-    }
-    buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
-    for line in rect.y..rect.bottom() {
-        put_text(
-            buffer,
-            rect.x + indent - 1,
-            line,
-            1,
-            "▌",
-            Style::default().fg(palette.accent),
-        );
-    }
-}
-
-fn render_sidebar_cursor(buffer: &mut Buffer, rect: Rect, focused: bool, palette: &Palette) {
-    let style = Style::default().add_modifier(Modifier::UNDERLINED);
-    buffer.set_style(
-        rect,
-        if focused {
-            style
-        } else {
-            style.bg(workspace_selection_background(palette))
-        },
-    );
-}
-
-pub(in crate::client::shell) fn space_rows<'a>(
-    snapshot: &'a ClientShellSnapshot,
-    workspaces: Vec<WorkspaceEntry>,
-    config: &ClientShellConfig,
-    folded_spaces: &HashSet<String>,
-) -> Vec<(WorkspaceEntry, Option<SpaceChild<'a>>)> {
-    let mut children = HashMap::<&str, Vec<SpaceChild>>::new();
-    if config.spaces.unified_tree {
-        let show_other_panes = config.spaces.show_other_panes;
-        let agents_by_pane: HashMap<_, _> = snapshot
-            .agents
-            .iter()
-            .map(|agent| (agent.pane_id.as_str(), agent))
-            .collect();
-        let mut panes_by_tab = HashMap::<&str, Vec<_>>::new();
-        for pane in &snapshot.panes {
-            if !folded_spaces.contains(&pane.workspace_id) {
-                panes_by_tab.entry(&pane.tab_id).or_default().push(pane);
-            }
-        }
-        for tab in &snapshot.tabs {
-            if folded_spaces.contains(&tab.workspace_id) {
-                continue;
-            }
-            let rows = children.entry(&tab.workspace_id).or_default();
-            if let Some(panes) = panes_by_tab.remove(tab.tab_id.as_str()) {
-                rows.extend(panes.into_iter().filter_map(|pane| {
-                    agents_by_pane
-                        .get(pane.pane_id.as_str())
-                        .and_then(|agent| {
-                            super::super::agent_sidebar::unified_agent_row(snapshot, agent, config)
-                        })
-                        .map(SpaceChild::Agent)
-                        .or_else(|| show_other_panes.then_some(SpaceChild::Pane(pane)))
-                }));
-            } else if show_other_panes {
-                rows.push(SpaceChild::Tab(tab));
-            }
-        }
-    }
-    let mut rows = Vec::with_capacity(workspaces.len());
-    for entry in workspaces {
-        rows.push((entry, None));
-        if let Some(children) =
-            children.remove(snapshot.workspaces[entry.index].workspace_id.as_str())
-        {
-            rows.extend(children.into_iter().map(|child| (entry, Some(child))));
-        }
-    }
-    rows
-}
-
 pub(crate) fn render_sidebar(
     buffer: &mut Buffer,
     area: Rect,
@@ -389,10 +296,10 @@ pub(crate) fn render_sidebar(
         .iter()
         .map(|(entry, tab)| {
             match tab {
-                Some(SpaceChild::Agent(row)) => {
+                Some(SpaceChild::Agent(row, _)) => {
                     return row.rows.len().clamp(1, u16::MAX as usize) as u16
                 }
-                Some(SpaceChild::Pane(_) | SpaceChild::Tab(_)) => return 1,
+                Some(SpaceChild::Pane(..) | SpaceChild::Tab(_)) => return 1,
                 None if config.spaces.unified_tree => return 1,
                 None => {}
             }
@@ -419,6 +326,7 @@ pub(crate) fn render_sidebar(
         .map(|(index, _)| {
             entries.get(index + 1).map_or(0, |(next, tab)| match tab {
                 None if !next.indented => config.spaces.row_gap,
+                None if entries[index].1.is_some() => config.agents.row_gap,
                 Some(_) if entries[index].1.is_none() => config.spaces.row_gap.saturating_sub(1),
                 Some(_) if entries[index].1.is_some() => config.agents.row_gap,
                 _ => 0,
@@ -459,8 +367,10 @@ pub(crate) fn render_sidebar(
                 entries
                     .iter()
                     .position(|(_, child)| match child {
-                        Some(SpaceChild::Agent(row)) => row.focused,
-                        Some(SpaceChild::Pane(pane)) => pane.focused,
+                        Some(SpaceChild::Agent(row, _)) => {
+                            snapshot.focused_pane_id.as_deref() == Some(&row.pane_id)
+                        }
+                        Some(SpaceChild::Pane(pane, _)) => pane.focused,
                         Some(SpaceChild::Tab(tab)) => tab.focused,
                         None => false,
                     })
@@ -496,30 +406,21 @@ pub(crate) fn render_sidebar(
         .saturating_sub(metrics.offset_from_bottom);
     let show_scrollbar = metrics.max_offset_from_bottom > 0 && body.width > 1;
     let content_width = body.width.saturating_sub(u16::from(show_scrollbar));
-    let mut folded_summaries = HashMap::<&str, FoldedSummary>::new();
-    if config.spaces.unified_tree && !state.folded_spaces.is_empty() {
-        for pane in &snapshot.panes {
-            if state.folded_spaces.contains(&pane.workspace_id) {
-                folded_summaries
-                    .entry(&pane.workspace_id)
-                    .or_default()
-                    .panes += 1;
-            }
-        }
-        for agent in &snapshot.agents {
-            if state.folded_spaces.contains(&agent.workspace_id) {
-                if let Some(index) = FOLDED_STATUSES
-                    .iter()
-                    .position(|status| *status == agent.agent_status)
-                {
-                    folded_summaries
-                        .entry(&agent.workspace_id)
-                        .or_default()
-                        .statuses[index] += 1;
+    let folded_summaries = folded_summaries(snapshot, state.folded_spaces, config);
+    let focused_workspace_has_highlighted_child = config.spaces.unified_tree
+        && entries.iter().any(|(entry, child)| {
+            snapshot.workspaces[entry.index].focused
+                && match child {
+                    Some(SpaceChild::Agent(row, _)) => row.focused,
+                    Some(SpaceChild::Pane(pane, _)) => {
+                        snapshot.focused_tab_id.as_deref() == Some(pane.tab_id.as_str())
+                    }
+                    Some(SpaceChild::Tab(tab)) => {
+                        snapshot.focused_tab_id.as_deref() == Some(tab.tab_id.as_str())
+                    }
+                    None => false,
                 }
-            }
-        }
-    }
+        });
     let mut y = body.y;
     for (entry_position, (entry, tab)) in entries.iter().enumerate().skip(*state.workspace_scroll) {
         if y >= body.bottom() {
@@ -528,7 +429,7 @@ pub(crate) fn render_sidebar(
         let cursor = state.sidebar_cursor.is_some_and(|cursor| {
             cursor.matches_row(&snapshot.workspaces[entry.index].workspace_id, tab.as_ref())
         });
-        if let Some(SpaceChild::Agent(row)) = tab {
+        if let Some(SpaceChild::Agent(row, tab_id)) = tab {
             let height = row_heights[entry_position].min(body.height);
             if y.saturating_add(height) > body.bottom() {
                 break;
@@ -544,6 +445,7 @@ pub(crate) fn render_sidebar(
                 render_sidebar_cursor(buffer, rect, row.focused, palette);
             }
             hits.agents.push((rect, row.pane_id.clone()));
+            record_sidebar_tab_hit(hits, rect, tab_id);
             y = y
                 .saturating_add(height)
                 .saturating_add(gaps[entry_position]);
@@ -552,15 +454,23 @@ pub(crate) fn render_sidebar(
         if let Some(child) = tab {
             let rect = Rect::new(body.x, y, content_width, 1);
             let (label, focused) = match child {
-                SpaceChild::Pane(pane) => {
+                SpaceChild::Pane(pane, tab) => {
                     hits.agents.push((rect, pane.pane_id.clone()));
-                    (ordinary_pane_label(pane), pane.focused)
+                    record_sidebar_tab_hit(hits, rect, &pane.tab_id);
+                    (
+                        ordinary_pane_label(pane, tab),
+                        snapshot.focused_tab_id.as_deref() == Some(&pane.tab_id),
+                    )
                 }
                 SpaceChild::Tab(tab) => {
                     hits.space_tabs.push((rect, tab.tab_id.clone()));
-                    (tab.label.as_str(), tab.focused)
+                    record_sidebar_tab_hit(hits, rect, &tab.tab_id);
+                    (
+                        tab.label.as_str(),
+                        snapshot.focused_tab_id.as_deref() == Some(&tab.tab_id),
+                    )
                 }
-                SpaceChild::Agent(_) => unreachable!("agent rows render above"),
+                SpaceChild::Agent(..) => unreachable!("agent rows render above"),
             };
             let viewed = focused && snapshot.workspaces[entry.index].focused;
             if viewed {
@@ -568,7 +478,7 @@ pub(crate) fn render_sidebar(
                 render_pane_highlight(buffer, rect, indent, palette);
             }
             let x = rect.x.saturating_add(if entry.indented { 6 } else { 4 });
-            let style = Style::default().fg(if focused {
+            let style = Style::default().fg(if viewed {
                 palette.text
             } else {
                 palette.subtext0
@@ -618,7 +528,15 @@ pub(crate) fn render_sidebar(
                     .get(workspace.workspace_id.as_str())
                     .unwrap_or(&empty)
             });
-            render_unified_heading(buffer, rect, workspace, entry.indented, summary, config);
+            render_unified_heading(
+                buffer,
+                rect,
+                workspace,
+                entry.indented,
+                workspace.focused && !focused_workspace_has_highlighted_child,
+                summary,
+                config,
+            );
             if cursor {
                 render_sidebar_cursor(buffer, rect, false, palette);
             }
@@ -651,7 +569,7 @@ pub(crate) fn render_sidebar(
         };
         hits.workspaces.push(WorkspaceHit {
             rect,
-            endpoint_id: ClientEndpointId::Local,
+            endpoint_id: state.active_endpoint_id.clone(),
             workspace_id: workspace.workspace_id.clone(),
             indented: entry.indented,
             group_toggle,
@@ -956,7 +874,7 @@ pub(in crate::client::shell) fn displayed_workspace_status(
         .unwrap_or(workspace.agent_status)
 }
 
-fn workspace_label(workspace: &ClientShellWorkspace, indented: bool) -> &str {
+pub(super) fn workspace_label(workspace: &ClientShellWorkspace, indented: bool) -> &str {
     if indented && !workspace.custom_label {
         workspace
             .branch
@@ -965,84 +883,6 @@ fn workspace_label(workspace: &ClientShellWorkspace, indented: bool) -> &str {
             .unwrap_or(&workspace.label)
     } else {
         &workspace.label
-    }
-}
-
-fn ordinary_pane_label(pane: &crate::protocol::ClientShellPane) -> &str {
-    pane.label
-        .as_deref()
-        .filter(|label| !label.is_empty())
-        .or_else(|| {
-            let cwd = pane.foreground_cwd.as_deref().or(pane.cwd.as_deref())?;
-            let name = cwd
-                .trim_end_matches(['/', '\\'])
-                .rsplit(['/', '\\'])
-                .next()?;
-            Some(if name.is_empty() { cwd } else { name })
-        })
-        .unwrap_or(&pane.pane_id)
-}
-
-fn render_unified_heading(
-    buffer: &mut Buffer,
-    area: Rect,
-    workspace: &ClientShellWorkspace,
-    indented: bool,
-    summary: Option<&FoldedSummary>,
-    config: &ClientShellConfig,
-) {
-    let palette = &config.palette;
-    let label = workspace_label(workspace, indented);
-    let style = Style::default().fg(palette.accent);
-    let style = config
-        .spaces
-        .rows
-        .iter()
-        .flatten()
-        .find(|token| matches!(token.parts().0, crate::config::SpaceSidebarToken::Workspace))
-        .and_then(|token| token.style_for_value(label))
-        .map_or(style, |patch| crate::ui::sidebar_token_style(style, patch));
-    let indent = area.width.min(if indented { 2 } else { 0 });
-    let mut width = area.width - indent;
-    if let Some(summary) = summary {
-        let suffix = format!("[{}]", summary.panes);
-        let suffix_width = display_width(&suffix);
-        if width > suffix_width + 1 {
-            put_right_text(
-                buffer,
-                area,
-                area.y,
-                &suffix,
-                Style::default().fg(palette.overlay0),
-            );
-            width -= suffix_width + 1;
-        }
-    }
-    let mut statuses = Vec::new();
-    if let Some(summary) = summary {
-        for (status, count) in FOLDED_STATUSES.into_iter().zip(summary.statuses) {
-            if count > 0 {
-                let segment = format!(" {} {count}", status_icon(status, config.status_indicators));
-                let segment_width = display_width(&segment);
-                if width.saturating_sub(segment_width) >= display_width(label).min(4) {
-                    width -= segment_width;
-                    statuses.push((segment, status_color(status, palette)));
-                }
-            }
-        }
-    }
-    let label = crate::ui::truncate_end(label, usize::from(width));
-    put_text(buffer, area.x + indent, area.y, width, &label, style);
-    let mut x = area.x + indent + display_width(&label);
-    for (segment, color) in statuses {
-        x = put_segment(
-            buffer,
-            x,
-            area.y,
-            area.right(),
-            &segment,
-            Style::default().fg(color),
-        );
     }
 }
 

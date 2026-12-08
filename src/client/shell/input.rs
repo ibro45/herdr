@@ -756,6 +756,7 @@ impl ClientShellState {
         use crate::input::{KeybindAction, KeybindDispatch, KeybindMatch};
 
         self.pending_workspace_highlight = None;
+        self.reconcile_sidebar_cursor();
         if key.code == KeyCode::Esc || self.config.keybinds.matches_prefix(key) {
             self.cancel_navigate(outcome);
             return;
@@ -939,21 +940,38 @@ impl ClientShellState {
             return false;
         }
         let Some(cursor) = self.visible_sidebar_cursor() else {
+            if code == KeyCode::Enter
+                && self
+                    .sidebar_cursor
+                    .as_ref()
+                    .is_some_and(|cursor| !cursor.paused_by_scroll)
+            {
+                self.set_endpoint_error(
+                    "Workspace is no longer available; select a connected workspace",
+                );
+                outcome.repaint = true;
+            }
             return true;
         };
         let endpoint_id = cursor.workspace.endpoint_id.clone();
+        let workspace_id = cursor.workspace.workspace_id.clone();
         let target = cursor.target.clone();
         if menu {
             self.open_sidebar_cursor_context_menu(target);
         } else if code == KeyCode::Enter {
             self.activate_sidebar_target(endpoint_id, target, outcome);
         } else if let ClientEndpointFocusTarget::Workspace(workspace_id) = target {
-            if self.folded_spaces.contains(&workspace_id) != (code == KeyCode::Left) {
-                self.activate_sidebar_target(
-                    endpoint_id,
-                    ClientEndpointFocusTarget::Workspace(workspace_id),
-                    outcome,
-                );
+            let want_folded = code == KeyCode::Left;
+            let foldable = self.folded_spaces.contains(&workspace_id)
+                || self.snapshot.as_deref().is_some_and(|snapshot| {
+                    sidebar::workspace_has_children(snapshot, &workspace_id, &self.config)
+                });
+            if foldable && self.folded_spaces.contains(&workspace_id) != want_folded {
+                self.toggle_space_fold(workspace_id);
+            }
+        } else if code == KeyCode::Left {
+            if let Some(cursor) = self.sidebar_cursor.as_mut() {
+                cursor.target = ClientEndpointFocusTarget::Workspace(workspace_id);
             }
         }
         self.reveal_navigation_workspace = self.sidebar_cursor.is_some();

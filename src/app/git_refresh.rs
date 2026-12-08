@@ -141,7 +141,7 @@ impl App {
         let (pane_items, agents_present) = self.pane_git_refresh_items(refresh_repo_discovery);
         self.pane_git_agents_present = agents_present;
 
-        if workspaces.is_empty() {
+        if workspaces.is_empty() && pane_items.is_empty() {
             self.last_git_remote_status_refresh = now;
             self.git_identity_refresh_requested = false;
             self.git_refresh_spawn_retry_pending = false;
@@ -150,23 +150,27 @@ impl App {
 
         let event_tx = self.event_tx.clone();
         let cache = self.git_status_cache.clone();
-        let mut demand = self.git_refresh_demand();
-        if !pane_items.is_empty() {
-            demand.branch = true;
-        }
+        let mut workspace_demand = self.git_refresh_demand();
         if self.git_identity_refresh_requested {
-            demand.branch = true;
+            workspace_demand.branch = true;
         }
         let spawned = crate::thread_spawn::spawn_named("herdr-git-refresh", move || {
-            let mut output =
-                refresh_workspace_git_statuses_with_cache_and_demand(workspaces, &cache, demand);
-            // Checkouts already probed for Spaces in this pass are reused for panes.
-            let mut probed = output
-                .results
-                .iter()
-                .map(|status| (status.status_cache_key.clone(), status.branch.clone()))
-                .collect();
-            let panes = refresh_pane_git_branches(pane_items, &cache, demand, &mut probed);
+            let mut output = refresh_workspace_git_statuses_with_cache_and_demand(
+                workspaces,
+                &cache,
+                workspace_demand,
+            );
+            // Reuse checkouts whose branch was already probed for Spaces in this pass.
+            let mut probed = if workspace_demand.branch {
+                output
+                    .results
+                    .iter()
+                    .map(|status| (status.status_cache_key.clone(), status.branch.clone()))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
+            let panes = refresh_pane_git_branches(pane_items, &cache, &mut probed);
             output.cache_updates.extend(panes.cache_updates);
             let _ = event_tx.blocking_send(AppEvent::GitStatusRefreshed {
                 results: output.results,
@@ -255,12 +259,17 @@ impl App {
 
     pub(crate) fn apply_pane_git_statuses(&mut self, results: Vec<PaneGitStatus>) -> bool {
         let terminals = &self.state.terminals;
+        let is_active_agent = |terminal_id: &crate::terminal::TerminalId| {
+            terminals
+                .get(terminal_id)
+                .is_some_and(|terminal| terminal.is_agent_terminal())
+        };
         let before = self.pane_git_statuses.len();
         self.pane_git_statuses
-            .retain(|terminal_id, _| terminals.contains_key(terminal_id));
+            .retain(|terminal_id, _| is_active_agent(terminal_id));
         let mut changed = self.pane_git_statuses.len() != before;
         for status in results {
-            if !terminals.contains_key(&status.terminal_id) {
+            if !is_active_agent(&status.terminal_id) {
                 continue;
             }
             if self.pane_git_statuses.get(&status.terminal_id) != Some(&status) {
@@ -270,6 +279,22 @@ impl App {
             }
         }
         changed
+    }
+
+    pub(crate) fn prune_git_status_cache(&mut self) {
+        let active_keys: std::collections::HashSet<&std::path::Path> = self
+            .state
+            .workspaces
+            .iter()
+            .map(|ws| ws.cached_git_status_key.as_path())
+            .chain(
+                self.pane_git_statuses
+                    .values()
+                    .map(|status| status.status_cache_key.as_path()),
+            )
+            .collect();
+        self.git_status_cache
+            .retain(|key, _| active_keys.contains(key.as_path()));
     }
 
     /// Agent panes and the directory their foreground process works in,
@@ -376,16 +401,15 @@ fn deduplicate_git_refresh_items(
 }
 
 /// Resolves each pane's checkout once per distinct cwd and probes each
-/// checkout once, reusing results in `probed` (keyed by checkout cache key).
+/// checkout once (branch only, never ahead/behind), reusing results in `probed`.
 fn refresh_pane_git_branches(
     items: Vec<PaneGitRefreshItem>,
     cache: &HashMap<PathBuf, GitStatusCacheEntry>,
-    demand: GitStatusRefreshDemand,
     probed: &mut HashMap<PathBuf, Option<String>>,
 ) -> PaneGitRefreshOutput {
     let demand = GitStatusRefreshDemand {
         branch: true,
-        ..demand
+        ahead_behind: false,
     };
     let mut keys = HashMap::<PathBuf, PathBuf>::new();
     let mut output = PaneGitRefreshOutput {
@@ -394,6 +418,7 @@ fn refresh_pane_git_branches(
         probes: 0,
     };
     for item in items {
+        let reconcile = item.cache_key_hint.is_none();
         let cache_key = match item.cache_key_hint {
             Some(key) => key,
             None => keys
@@ -410,7 +435,7 @@ fn refresh_pane_git_branches(
                 output.probes += 1;
                 let (snapshot, entry) = crate::workspace::git_status_snapshot_for_cwd_with_demand(
                     &cache_key,
-                    cache.get(&cache_key),
+                    cache.get(&cache_key).filter(|_| !reconcile),
                     demand,
                 );
                 if let Some(entry) = entry {
@@ -1163,15 +1188,7 @@ mod tests {
         });
 
         let mut probed = HashMap::new();
-        let output = refresh_pane_git_branches(
-            items,
-            &HashMap::new(),
-            GitStatusRefreshDemand {
-                branch: true,
-                ahead_behind: false,
-            },
-            &mut probed,
-        );
+        let output = refresh_pane_git_branches(items, &HashMap::new(), &mut probed);
 
         assert_eq!(output.probes, 2, "one probe per checkout");
         assert_eq!(output.results.len(), 21);
@@ -1188,10 +1205,6 @@ mod tests {
                 cache_key_hint: None,
             }],
             &HashMap::new(),
-            GitStatusRefreshDemand {
-                branch: true,
-                ahead_behind: false,
-            },
             &mut probed,
         );
         assert_eq!(reused.probes, 0);
@@ -1211,16 +1224,6 @@ mod tests {
         app.state.active = Some(0);
         app.state.ensure_test_terminals();
 
-        let drain = |app: &mut super::super::App| {
-            app.start_git_status_refresh_if_due(Instant::now());
-            while app.git_refresh_in_flight {
-                let event = app.event_rx.try_recv();
-                match event {
-                    Ok(event) => app.handle_internal_event(event),
-                    Err(_) => std::thread::yield_now(),
-                }
-            }
-        };
         assert_eq!(app.git_refresh_deadline(), None, "no agents: idle");
 
         // A detected agent re-arms the existing periodic refresh.
@@ -1235,16 +1238,16 @@ mod tests {
             session_ref: None,
         });
         assert!(app.git_refresh_deadline().is_some());
-        drain(&mut app);
+        run_git_refresh(&mut app).await;
         assert!(app.pane_git_agents_present, "scan still sees the agent");
 
-        // Once the agent is gone, one scan returns the endpoint to idle.
+        // Once the agent is gone, one scan returns the endpoint to idle and drops cached branch.
         for terminal in app.state.terminals.values_mut() {
             terminal.clear_agent_runtime_identity_after_respawn();
         }
-        app.mark_git_status_refresh_due(Instant::now());
-        drain(&mut app);
+        run_git_refresh(&mut app).await;
         assert!(!app.pane_git_agents_present);
+        assert!(app.pane_git_statuses.is_empty());
         assert_eq!(app.git_refresh_deadline(), None);
     }
 

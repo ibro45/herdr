@@ -307,6 +307,33 @@ fn workspace_click_waits_for_release_and_drag_reorders_by_stable_id() {
     let first = state.hits.workspaces[0].rect;
     let third = state.hits.workspaces[2].rect;
 
+    let original = state.compose(106, 24).unwrap();
+    let adjacent = state.hits.workspaces[1].rect;
+    let event = |kind, row| {
+        RawInputEvent::Mouse(MouseEvent {
+            kind,
+            column: first.x
+                + if matches!(kind, MouseEventKind::Down(_)) {
+                    2
+                } else {
+                    3
+                },
+            row,
+            modifiers: KeyModifiers::empty(),
+        })
+    };
+    let row = adjacent.y - 1;
+    state.handle_raw_events(vec![
+        event(MouseEventKind::Down(MouseButton::Left), first.y),
+        event(MouseEventKind::Drag(MouseButton::Left), row),
+    ]);
+    let preview = state.compose(106, 24).unwrap();
+    assert_eq!(frame_rows(&preview), frame_rows(&original));
+    assert!(state
+        .handle_raw_events(vec![event(MouseEventKind::Up(MouseButton::Left), row)])
+        .actions
+        .is_empty());
+
     let down = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: first.x + 2,
@@ -463,6 +490,33 @@ fn workspace_drag_moves_parent_worktree_as_one_block_and_rejects_child() {
     let parent = state.hits.workspaces[0].rect;
     let child = state.hits.workspaces[1].rect;
     let other = state.hits.workspaces[2].rect;
+
+    let original = state.compose(106, 24).unwrap();
+    let adjacent = other;
+    let event = |kind, row| {
+        RawInputEvent::Mouse(MouseEvent {
+            kind,
+            column: parent.x
+                + if matches!(kind, MouseEventKind::Down(_)) {
+                    2
+                } else {
+                    3
+                },
+            row,
+            modifiers: KeyModifiers::empty(),
+        })
+    };
+    let row = adjacent.y - 1;
+    state.handle_raw_events(vec![
+        event(MouseEventKind::Down(MouseButton::Left), parent.y),
+        event(MouseEventKind::Drag(MouseButton::Left), row),
+    ]);
+    let preview = state.compose(106, 24).unwrap();
+    assert_eq!(frame_rows(&preview), frame_rows(&original));
+    assert!(state
+        .handle_raw_events(vec![event(MouseEventKind::Up(MouseButton::Left), row)])
+        .actions
+        .is_empty());
 
     state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -909,6 +963,7 @@ fn pane_cycle_last_and_agent_actions_resolve_to_stable_pane_ids() {
             title: None,
             terminal_title: None,
             terminal_title_stripped: None,
+            branch: None,
             agent_status: AgentStatus::Idle,
             state_change_seq: 1,
             state_labels: Vec::new(),
@@ -925,6 +980,7 @@ fn pane_cycle_last_and_agent_actions_resolve_to_stable_pane_ids() {
             title: None,
             terminal_title: None,
             terminal_title_stripped: None,
+            branch: None,
             agent_status: AgentStatus::Idle,
             state_change_seq: 2,
             state_labels: Vec::new(),
@@ -999,6 +1055,7 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
             title: None,
             terminal_title: Some("first title".into()),
             terminal_title_stripped: Some("first".into()),
+            branch: None,
             agent_status: AgentStatus::Done,
             state_change_seq: 10,
             state_labels: Vec::new(),
@@ -1015,6 +1072,7 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
             title: None,
             terminal_title: Some("second title".into()),
             terminal_title_stripped: Some("second".into()),
+            branch: None,
             agent_status: AgentStatus::Blocked,
             state_change_seq: 20,
             state_labels: vec![("blocked".into(), "needs input".into())],
@@ -1138,6 +1196,7 @@ fn muted_agent_sidebar_rows_do_not_stack_terminal_faint() {
         title: None,
         terminal_title: None,
         terminal_title_stripped: None,
+        branch: None,
         agent_status: AgentStatus::Working,
         state_change_seq: 1,
         state_labels: Vec::new(),
@@ -1205,6 +1264,7 @@ fn active_agent_view_controls_sidebar_order_and_focus_indices() {
             title: None,
             terminal_title: None,
             terminal_title_stripped: None,
+            branch: None,
             agent_status: AgentStatus::Idle,
             state_change_seq: 1,
             state_labels: Vec::new(),
@@ -1221,6 +1281,7 @@ fn active_agent_view_controls_sidebar_order_and_focus_indices() {
             title: None,
             terminal_title: None,
             terminal_title_stripped: None,
+            branch: None,
             agent_status: AgentStatus::Blocked,
             state_change_seq: 2,
             state_labels: Vec::new(),
@@ -1237,6 +1298,7 @@ fn active_agent_view_controls_sidebar_order_and_focus_indices() {
             title: None,
             terminal_title: None,
             terminal_title_stripped: None,
+            branch: None,
             agent_status: AgentStatus::Idle,
             state_change_seq: 3,
             state_labels: Vec::new(),
@@ -1311,6 +1373,7 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
         title: None,
         terminal_title: None,
         terminal_title_stripped: None,
+        branch: None,
         agent_status: AgentStatus::Working,
         state_change_seq: 1,
         state_labels: Vec::new(),
@@ -1876,6 +1939,7 @@ fn semantic_notifications_use_client_policy_and_stable_navigation_targets() {
         title: None,
         terminal_title: None,
         terminal_title_stripped: None,
+        branch: None,
         agent_status: AgentStatus::Blocked,
         state_change_seq: 1,
         state_labels: Vec::new(),
@@ -2013,4 +2077,178 @@ fn semantic_notifications_use_client_policy_and_stable_navigation_targets() {
     assert!(repaint);
     assert!(state.visible_notification.is_none());
     assert_eq!(state.pending_notifications.len(), 1);
+}
+
+#[test]
+fn space_drop_at_bottom_keeps_the_last_spaces_tab_visible() {
+    let mut config = Config::default();
+    config.ui.sidebar.spaces.unified_tree = true;
+    config.ui.sidebar.spaces.show_other_panes = true;
+    let mut projected = snapshot();
+    let mut other = projected.workspaces[0].clone();
+    other.workspace_id = "ws_other".into();
+    other.label = "Last Space".into();
+    other.focused = false;
+    projected.workspaces.push(other);
+    let mut tab = projected.tabs[0].clone();
+    tab.workspace_id = "ws_other".into();
+    tab.tab_id = "last_tab".into();
+    tab.label = "Last Space Tab".into();
+    tab.focused = false;
+    projected.tabs.push(tab);
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state.compose(106, 24).unwrap();
+    let first = state.hits.workspaces[0].rect;
+    let last_tab = state.hits.space_tabs[0].0;
+    let event = |kind, row| {
+        RawInputEvent::Mouse(MouseEvent {
+            kind,
+            column: first.x + 3,
+            row,
+            modifiers: KeyModifiers::empty(),
+        })
+    };
+    state.handle_raw_events(vec![
+        event(MouseEventKind::Down(MouseButton::Left), first.y),
+        event(MouseEventKind::Drag(MouseButton::Left), last_tab.bottom()),
+    ]);
+    let rows = frame_rows(&state.compose(106, 24).unwrap());
+    assert!(rows[usize::from(last_tab.y)].contains("Last Space Tab"));
+    assert!(rows[usize::from(last_tab.bottom())].starts_with("────"));
+    let release = state.handle_raw_events(vec![event(
+        MouseEventKind::Up(MouseButton::Left),
+        last_tab.bottom(),
+    )]);
+    assert!(
+        matches!(&release.actions[..], [ClientShellAction::Endpoint { request, .. }]
+        if matches!(&request.method, crate::api::schema::Method::WorkspaceMove(params)
+            if params.workspace_id == "ws_1" && params.insert_index == 2))
+    );
+}
+
+#[test]
+fn non_unified_full_sidebar_bottom_drop_never_executes_without_preview() {
+    let mut config = Config::default();
+    config.ui.sidebar.spaces.unified_tree = false;
+    config.ui.sidebar.spaces.row_gap = 0;
+    let mut projected = snapshot();
+    let template = projected.workspaces[0].clone();
+    // Enough workspaces so the non-unified workspace section fills down to new_workspace.y.
+    projected.workspaces = (1..=6)
+        .map(|number| ClientShellWorkspace {
+            workspace_id: format!("ws_{number}"),
+            active_tab_id: format!("tab_{number}"),
+            number,
+            label: format!("Space {number}"),
+            focused: number == 1,
+            ..template.clone()
+        })
+        .collect();
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state.compose(106, 24).unwrap();
+    let last = state.hits.workspaces.last().unwrap().rect;
+    let body = state.hits.workspace_body;
+    // Shrink terminal height until the last visible workspace touches body.bottom().
+    let height = 24u16.saturating_sub(body.bottom().saturating_sub(last.bottom()));
+    state.compose(106, height).unwrap();
+    let first = state.hits.workspaces[0].rect;
+    let body = state.hits.workspace_body;
+    let event = |kind, row| {
+        RawInputEvent::Mouse(MouseEvent {
+            kind,
+            column: first.x + 2,
+            row,
+            modifiers: KeyModifiers::empty(),
+        })
+    };
+    state.handle_raw_events(vec![
+        event(MouseEventKind::Down(MouseButton::Left), first.y),
+        event(MouseEventKind::Drag(MouseButton::Left), body.bottom() - 1),
+    ]);
+    let preview = state.compose(106, height).unwrap();
+    let has_rule = frame_rows(&preview)
+        .iter()
+        .any(|row| row.starts_with("────"));
+    let release = state.handle_raw_events(vec![event(
+        MouseEventKind::Up(MouseButton::Left),
+        body.bottom() - 1,
+    )]);
+    assert_eq!(
+        has_rule,
+        !release.actions.is_empty(),
+        "preview visibility must match whether release executes a move"
+    );
+}
+
+#[test]
+fn unified_sidebar_insertion_handles_full_viewport_shift_up_and_tiny_height() {
+    let mut config = Config::default();
+    config.ui.sidebar.spaces.unified_tree = true;
+    config.ui.sidebar.spaces.show_other_panes = true;
+    config.ui.sidebar.spaces.row_gap = 0;
+    let mut projected = snapshot();
+    let ws_template = projected.workspaces[0].clone();
+    let tab_template = projected.tabs[0].clone();
+    let pane_template = projected.panes[0].clone();
+    projected.workspaces.clear();
+    projected.tabs.clear();
+    projected.panes.clear();
+    for number in 1..=5 {
+        let ws_id = format!("ws_{number}");
+        let tab_id = format!("tab_{number}");
+        let pane_id = format!("pane_{number}");
+        projected.workspaces.push(ClientShellWorkspace {
+            workspace_id: ws_id.clone(),
+            active_tab_id: tab_id.clone(),
+            number,
+            label: format!("Space {number}"),
+            focused: number == 1,
+            ..ws_template.clone()
+        });
+        projected.tabs.push(ClientShellTab {
+            tab_id: tab_id.clone(),
+            workspace_id: ws_id.clone(),
+            number: 1,
+            label: "1".into(),
+            focused: number == 1,
+            ..tab_template.clone()
+        });
+        projected.panes.push(ClientShellPane {
+            pane_id,
+            workspace_id: ws_id,
+            tab_id,
+            focused: number == 1,
+            ..pane_template.clone()
+        });
+    }
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    // 5 spaces * 2 rows = 10 body rows + 2 header rows + 1 footer row = 13 rows (exact full viewport).
+    state.compose(106, 13).unwrap();
+    let first = state.hits.workspaces[0].rect;
+    let body = state.hits.workspace_body;
+    let event = |kind, row| {
+        RawInputEvent::Mouse(MouseEvent {
+            kind,
+            column: first.x + 2,
+            row,
+            modifiers: KeyModifiers::empty(),
+        })
+    };
+    state.handle_raw_events(vec![
+        event(MouseEventKind::Down(MouseButton::Left), first.y),
+        event(MouseEventKind::Drag(MouseButton::Left), body.bottom() - 1),
+    ]);
+    let preview = state.compose(106, 13).unwrap();
+    assert!(
+        frame_rows(&preview)[usize::from(body.bottom() - 1)].starts_with("────"),
+        "full-viewport bottom drop should shift up and draw insertion rule"
+    );
+    // Shrinking to a tiny terminal mid-drag must never panic or underflow.
+    state.compose(106, 2).unwrap();
 }

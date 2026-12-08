@@ -49,14 +49,15 @@ impl ClientShellState {
                     return;
                 }
                 if action == crate::input::KeybindAction::NextNeedsInput {
-                    if let Some(pane_id) = self
-                        .snapshot
-                        .as_deref()
-                        .and_then(super::aggregate_navigation::next_blocked_pane)
-                        .map(str::to_owned)
+                    if let Some((endpoint_id, pane_id)) =
+                        super::aggregate_navigation::next_blocked_target(
+                            &self.endpoints,
+                            &self.active_endpoint_id,
+                            self.snapshot.as_deref(),
+                        )
                     {
                         self.focus_or_activate(
-                            self.active_endpoint_id.clone(),
+                            endpoint_id,
                             ClientEndpointFocusTarget::Pane(pane_id),
                             outcome,
                         );

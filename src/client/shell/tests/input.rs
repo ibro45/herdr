@@ -1026,6 +1026,7 @@ fn sidebar_cursor_does_not_focus_or_acknowledge() {
         title: None,
         terminal_title: None,
         terminal_title_stripped: None,
+        branch: None,
         agent_status: AgentStatus::Working,
         state_change_seq: 1,
         state_labels: Vec::new(),
@@ -1355,4 +1356,54 @@ fn committed_text_still_reaches_a_report_all_pane_as_text() {
     assert_eq!(state.mode, ClientShellMode::Terminal);
     let after = state.handle_input_bytes("\u{3042}".as_bytes());
     assert_eq!(pane_text_commits(&after).concat(), "\u{3042}");
+}
+
+#[test]
+fn sidebar_cursor_left_ascends_to_parent_and_navigate_recovers_when_sidebar_hides() {
+    let mut config = Config::default();
+    config.ui.sidebar.spaces.unified_tree = true;
+    config.ui.sidebar.spaces.show_other_panes = true;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut data = snapshot();
+    let mut second = data.workspaces[0].clone();
+    second.workspace_id = "ws_2".into();
+    second.number = 2;
+    second.focused = false;
+    data.workspaces.push(second);
+    state.set_snapshot(Box::new(data));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).unwrap();
+
+    // Enter Navigate mode, move Down to child pane, press Left to ascend back to Space heading.
+    state.handle_input_bytes(b"\x02w\x1b[B");
+    assert!(matches!(
+        state.sidebar_cursor.as_ref().map(|c| &c.target),
+        Some(ClientEndpointFocusTarget::Pane(_))
+    ));
+    state.handle_input_bytes(b"\x1b[D");
+    assert!(matches!(
+        state.sidebar_cursor.as_ref().map(|c| &c.target),
+        Some(ClientEndpointFocusTarget::Workspace(id)) if id == "ws_1"
+    ));
+
+    // If unified sidebar ceases to be visible mid-Navigate, Navigate mode falls back cleanly.
+    state.sidebar_collapsed = true;
+    state.handle_input_bytes(b"\x1b[B");
+    assert!(state.sidebar_cursor.is_none());
+    assert_eq!(
+        state
+            .navigate_workspace_id
+            .as_ref()
+            .map(|target| target.workspace_id.as_str()),
+        Some("ws_2")
+    );
+    let accept = state.handle_input_bytes(b"\r");
+    assert!(matches!(
+        &accept.actions[..],
+        [ClientShellAction::Endpoint { request, .. }]
+        if matches!(
+            &request.method,
+            crate::api::schema::Method::WorkspaceFocus(target) if target.workspace_id == "ws_2"
+        )
+    ));
 }

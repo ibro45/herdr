@@ -85,6 +85,7 @@ pub(super) enum ClientMobileTarget {
 pub(super) struct ShellHitMap {
     pub(super) machines: Vec<MachineHit>,
     pub(super) workspaces: Vec<WorkspaceHit>,
+    pub(super) sidebar_tab_groups: Vec<(Rect, String)>,
     pub(super) space_tabs: Vec<(Rect, String)>,
     pub(super) unified_spaces: bool,
     pub(super) workspace_body: Rect,
@@ -188,6 +189,7 @@ pub(super) struct WorkspaceDragAutoscroll {
 }
 
 pub(super) struct ClientTabPress {
+    pub(super) sidebar_target: Option<ClientEndpointFocusTarget>,
     pub(super) tab_id: String,
     pub(super) workspace_id: String,
     pub(super) start_column: u16,
@@ -219,6 +221,7 @@ pub(super) enum ClientChromeDrag {
         tab_id: String,
         workspace_id: String,
         insert_index: Option<usize>,
+        sidebar_point: Option<(u16, u16)>,
     },
     Workspace {
         source_workspace_id: String,
@@ -532,6 +535,7 @@ pub(super) enum ClientContextMenuAction {
     MoveWorkspaceDown,
     ToggleGroup,
     NewTab,
+    NewSpace,
     RenamePane,
     ClearPaneName,
     MarkUnread,
@@ -545,6 +549,10 @@ pub(super) enum ClientContextMenuAction {
 
 #[derive(Debug)]
 pub(super) enum ClientContextMenuTarget {
+    New {
+        workspace_id: String,
+        workspace_label: String,
+    },
     Workspace {
         workspace_id: String,
         is_git: bool,
@@ -554,6 +562,7 @@ pub(super) enum ClientContextMenuTarget {
         collapsed: bool,
         can_move_up: bool,
         can_move_down: bool,
+        unified: bool,
     },
     Tab {
         tab_id: String,
@@ -579,7 +588,7 @@ pub(super) struct ClientContextMenuOverlay {
 }
 
 pub(super) struct ClientContextMenuItem {
-    pub(super) label: &'static str,
+    pub(super) label: std::borrow::Cow<'static, str>,
     pub(super) action: ClientContextMenuAction,
 }
 
@@ -1275,11 +1284,7 @@ impl ClientShellState {
         }
         let target = self.snapshot.as_deref().and_then(|snapshot| {
             let workspaces = self.navigation_workspace_entries(snapshot);
-            if self.config.spaces.unified_tree
-                && !self.sidebar_collapsed
-                && !self.multi_endpoint_active()
-                && !self.mobile_layout_active()
-            {
+            if self.unified_sidebar_visible() {
                 return sidebar::space_rows(
                     snapshot,
                     workspaces,
@@ -1353,6 +1358,7 @@ impl ClientShellState {
         self.endpoint_error_deadline = None;
         self.navigate_workspace_id = None;
         self.sidebar_cursor = None;
+        self.folded_spaces.clear();
         self.pending_workspace_highlight = None;
         self.overlay = self
             .config
@@ -1498,7 +1504,9 @@ impl ClientShellState {
             let preview = (self.mode == ClientShellMode::Navigate)
                 .then(|| self.navigate_workspace_id.take())
                 .flatten();
-            let sidebar_cursor = self.sidebar_cursor.take();
+            let sidebar_cursor = (self.mode == ClientShellMode::Navigate)
+                .then(|| self.sidebar_cursor.take())
+                .flatten();
             self.reset_endpoint_projection();
             self.navigate_workspace_id = preview;
             self.sidebar_cursor = sidebar_cursor;
@@ -1544,15 +1552,17 @@ impl ClientShellState {
             .as_deref()
             .and_then(|current| current.focused_workspace_id.as_deref())
             != snapshot.focused_workspace_id.as_deref()
-            || (self.config.spaces.unified_tree
-                && !self.sidebar_collapsed
-                && !self.multi_endpoint_active()
-                && !self.mobile_layout_active()
-                && self
+            || (self.unified_sidebar_visible()
+                && (self
                     .snapshot
                     .as_deref()
                     .and_then(|current| current.focused_pane_id.as_deref())
-                    != snapshot.focused_pane_id.as_deref())
+                    != snapshot.focused_pane_id.as_deref()
+                    || self
+                        .snapshot
+                        .as_deref()
+                        .and_then(|current| current.focused_tab_id.as_deref())
+                        != snapshot.focused_tab_id.as_deref()))
         {
             self.reveal_focused_workspace = true;
         }
@@ -1832,6 +1842,7 @@ impl ClientShellState {
             self.reset_copy_pipeline();
             self.chrome_drag = None;
             self.workspace_press = None;
+            self.workspace_drag_autoscroll = None;
             self.tab_press = None;
             if self.pane_mouse_gesture.as_ref().is_some_and(|gesture| {
                 gesture.hit.popup && previous_popup.as_deref() == Some(gesture.hit.pane_id.as_str())

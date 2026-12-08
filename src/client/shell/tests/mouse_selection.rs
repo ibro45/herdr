@@ -1045,6 +1045,27 @@ fn tab_click_waits_for_release_and_drag_reorders_by_stable_id() {
     let first = state.hits.tabs[0].0;
     let third = state.hits.tabs[2].0;
 
+    let original = state.compose(106, 20).unwrap();
+    let second = state.hits.tabs[1].0;
+    for column in [first.x, second.x] {
+        let event = |kind, column| {
+            RawInputEvent::Mouse(MouseEvent {
+                kind,
+                column,
+                row: first.y,
+                modifiers: KeyModifiers::empty(),
+            })
+        };
+        state.handle_raw_events(vec![
+            event(MouseEventKind::Down(MouseButton::Left), first.x + 1),
+            event(MouseEventKind::Drag(MouseButton::Left), column),
+        ]);
+        assert_eq!(state.compose(106, 20).unwrap().cells, original.cells);
+        assert!(state
+            .handle_raw_events(vec![event(MouseEventKind::Up(MouseButton::Left), column)])
+            .actions
+            .is_empty());
+    }
     let down = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: first.x + 1,
@@ -1272,7 +1293,13 @@ fn spaces_tree_folds_one_space_and_focuses_a_tab_in_another() {
     state.compose(106, 40).unwrap();
     assert_eq!(state.hits.space_tabs.len(), 1);
     let remaining = state.hits.space_tabs[0].0;
-    let outcome = click(&mut state, remaining);
+    assert!(click(&mut state, remaining).actions.is_empty());
+    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: remaining.x,
+        row: remaining.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
     assert!(
         matches!(&outcome.actions[..], [ClientShellAction::Endpoint { request, .. }]
         if matches!(&request.method, crate::api::schema::Method::TabFocus(target) if target.tab_id == "other-tab"))
@@ -1310,6 +1337,7 @@ fn unified_space_clicks_both_agent_lines_and_tracks_tab_bar_focus() {
             title: None,
             terminal_title: None,
             terminal_title_stripped: Some(pane_id.into()),
+            branch: None,
             agent_status: AgentStatus::Working,
             state_change_seq: 1,
             state_labels: Vec::new(),
@@ -1367,7 +1395,11 @@ fn unified_space_clicks_both_agent_lines_and_tracks_tab_bar_focus() {
         for (rect, id) in &state.hits.agents {
             for y in rect.y..rect.bottom() {
                 let cell = &frame.cells[usize::from(y * frame.width + rect.x)];
-                if id == expected {
+                if state.snapshot.as_ref().unwrap().panes.iter().any(|pane| {
+                    pane.pane_id == *id
+                        && Some(&pane.tab_id)
+                            == state.snapshot.as_ref().unwrap().focused_tab_id.as_ref()
+                }) {
                     assert_eq!(cell.symbol, "▌");
                     assert_eq!(cell.fg, accent);
                 } else {
@@ -1401,6 +1433,82 @@ fn unified_space_clicks_both_agent_lines_and_tracks_tab_bar_focus() {
                     if matches!(&request.method, crate::api::schema::Method::PaneFocus(target) if target.pane_id == "pane_b"))
             );
         }
+        let c = state
+            .hits
+            .agents
+            .iter()
+            .find(|(_, id)| id == "pane_c")
+            .unwrap()
+            .0;
+        let event = |kind, row| {
+            RawInputEvent::Mouse(MouseEvent {
+                kind,
+                column: b.x,
+                row,
+                modifiers: KeyModifiers::empty(),
+            })
+        };
+        let original = state.compose(106, 40).unwrap();
+        for row in [b.y, c.y] {
+            state.handle_raw_events(vec![
+                event(MouseEventKind::Down(MouseButton::Left), b.bottom() - 1),
+                event(MouseEventKind::Drag(MouseButton::Left), row),
+            ]);
+            assert_eq!(state.compose(106, 40).unwrap().cells, original.cells);
+            assert!(state
+                .handle_raw_events(vec![event(MouseEventKind::Up(MouseButton::Left), row)])
+                .actions
+                .is_empty());
+        }
+        let drag = state.handle_raw_events(vec![
+            event(MouseEventKind::Down(MouseButton::Left), b.bottom() - 1),
+            event(MouseEventKind::Drag(MouseButton::Left), c.bottom() - 1),
+        ]);
+        assert!(drag.actions.is_empty());
+        let preview = state.compose(106, 40).unwrap();
+        for y in c.y..c.bottom() {
+            for x in c.x + 1..c.right() {
+                let index = usize::from(y) * usize::from(preview.width) + usize::from(x);
+                assert_eq!(preview.cells[index].symbol, original.cells[index].symbol);
+            }
+        }
+        assert_ne!(preview.cells, original.cells, "show an insertion preview");
+        let drag = state.handle_raw_events(vec![event(
+            MouseEventKind::Up(MouseButton::Left),
+            c.bottom() - 1,
+        )]);
+        assert!(
+            matches!(&drag.actions[..], [ClientShellAction::Endpoint { request, .. }]
+            if matches!(&request.method, crate::api::schema::Method::TabMove(params)
+                if params.tab_id == "tab_1" && params.insert_index == 2))
+        );
+        let first_group = state.hits.sidebar_tab_groups[0].0;
+        state.handle_raw_events(vec![
+            event(MouseEventKind::Down(MouseButton::Left), c.y),
+            event(MouseEventKind::Drag(MouseButton::Left), first_group.y),
+        ]);
+        let preview = state.compose(106, 40).unwrap();
+        let marker =
+            usize::from(first_group.y) * usize::from(preview.width) + usize::from(first_group.x);
+        let width = usize::from(first_group.width);
+        assert!(preview.cells[marker + 1..marker + width]
+            .iter()
+            .all(|cell| cell.symbol == "─"));
+        let shifted = marker + usize::from(preview.width);
+        assert_eq!(
+            preview.cells[shifted..shifted + width]
+                .iter()
+                .map(|cell| &cell.symbol)
+                .collect::<Vec<_>>(),
+            original.cells[marker..marker + width]
+                .iter()
+                .map(|cell| &cell.symbol)
+                .collect::<Vec<_>>(),
+        );
+        let canceled =
+            state.handle_raw_events(vec![event(MouseEventKind::Up(MouseButton::Left), 0)]);
+        assert!(canceled.actions.is_empty());
+        assert_eq!(state.compose(106, 40).unwrap().cells, original.cells);
         let frame = present(&mut state, "pane_b", "tab_1", 2);
         assert_highlight(&state, &frame, "pane_b");
         let tab = state
@@ -1450,6 +1558,7 @@ fn unified_space_renders_and_focuses_each_agent_in_a_shared_tab() {
             title: None,
             terminal_title: None,
             terminal_title_stripped: Some(title.into()),
+            branch: None,
             agent_status: if id == "pane_1" {
                 AgentStatus::Working
             } else {
@@ -1500,7 +1609,10 @@ fn unified_space_renders_and_focuses_each_agent_in_a_shared_tab() {
             modifiers: KeyModifiers::empty(),
         })
     };
-    let click_shell = state.handle_raw_events(vec![mouse(MouseEventKind::Down(MouseButton::Left))]);
+    let click_shell = state.handle_raw_events(vec![
+        mouse(MouseEventKind::Down(MouseButton::Left)),
+        mouse(MouseEventKind::Up(MouseButton::Left)),
+    ]);
     assert!(
         matches!(&click_shell.actions[..], [ClientShellAction::Endpoint { request, .. }]
         if matches!(&request.method, crate::api::schema::Method::PaneFocus(target) if target.pane_id == "shell_1"))
@@ -1518,22 +1630,28 @@ fn unified_space_renders_and_focuses_each_agent_in_a_shared_tab() {
         assert!(lines[usize::from(rect.y + 1)].contains("shell"));
         for y in rect.y..rect.bottom() {
             let cell = &frame.cells[usize::from(y * frame.width + rect.x)];
-            if id == "pane_1" {
-                assert_eq!(cell.symbol, "▌");
-                assert_eq!(
-                    cell.fg,
-                    crate::protocol::color_to_u32(state.config.palette.accent)
-                );
-            } else {
-                assert_ne!(cell.symbol, "▌");
-            }
+            assert_eq!(cell.symbol, "▌");
+            assert_eq!(
+                cell.fg,
+                crate::protocol::color_to_u32(state.config.palette.accent)
+            );
         }
-        let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: rect.x,
-            row: rect.y + 1,
-            modifiers: KeyModifiers::empty(),
-        })]);
+        let outcome = state.handle_raw_events(
+            [
+                MouseEventKind::Down(MouseButton::Left),
+                MouseEventKind::Up(MouseButton::Left),
+            ]
+            .map(|kind| {
+                RawInputEvent::Mouse(MouseEvent {
+                    kind,
+                    column: rect.x,
+                    row: rect.y + 1,
+                    modifiers: KeyModifiers::empty(),
+                })
+            })
+            .into_iter()
+            .collect(),
+        );
         assert!(
             matches!(&outcome.actions[..], [ClientShellAction::Endpoint { request, .. }]
             if matches!(&request.method, crate::api::schema::Method::PaneFocus(target) if &target.pane_id == id))
@@ -1570,4 +1688,87 @@ fn unified_space_renders_and_focuses_each_agent_in_a_shared_tab() {
             .ends_with("[3]"),
         "{header}"
     );
+}
+
+#[test]
+fn mouse_capture_disabled_clears_unified_space_tab_hits() {
+    let mut config = Config::default();
+    config.ui.mouse_capture = false;
+    config.ui.sidebar.spaces.unified_tree = true;
+    config.ui.sidebar.spaces.show_other_panes = true;
+    let mut data = snapshot();
+    data.panes.clear();
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(data));
+    state.set_pane_surface(surface());
+    state.compose(106, 24).unwrap();
+    assert!(state.hits.space_tabs.is_empty());
+    assert!(state.hits.sidebar_tab_groups.is_empty());
+}
+
+#[test]
+fn sidebar_tab_drag_ignores_phantom_reorder_across_hidden_ordinary_tab() {
+    let mut config = Config::default();
+    config.ui.sidebar.spaces.unified_tree = true;
+    config.ui.sidebar.spaces.show_other_panes = false;
+    let mut data = snapshot();
+    for number in 2..=3 {
+        let mut tab = data.tabs[0].clone();
+        tab.tab_id = format!("tab_{number}");
+        tab.number = number;
+        tab.label = number.to_string();
+        tab.focused = false;
+        data.tabs.push(tab);
+        let mut pane = data.panes[0].clone();
+        pane.pane_id = format!("pane_{number}");
+        pane.tab_id = format!("tab_{number}");
+        pane.focused = false;
+        data.panes.push(pane);
+    }
+    // tab_1 and tab_3 have agents; tab_2 is a hidden ordinary shell tab in between.
+    for (pane_id, tab_id) in [("pane_1", "tab_1"), ("pane_3", "tab_3")] {
+        data.agents.push(ClientShellAgent {
+            pane_id: pane_id.into(),
+            workspace_id: "ws_1".into(),
+            tab_id: tab_id.into(),
+            name: None,
+            display_agent: None,
+            agent: None,
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: Some(pane_id.into()),
+            branch: None,
+            agent_status: AgentStatus::Working,
+            state_change_seq: 1,
+            state_labels: Vec::new(),
+            tokens: Vec::new(),
+            focused: pane_id == "pane_1",
+        });
+    }
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(data));
+    state.set_pane_surface(surface());
+    let original = state.compose(106, 24).unwrap();
+    assert_eq!(state.hits.sidebar_tab_groups.len(), 2);
+    let first = state.hits.sidebar_tab_groups[0].0;
+    let second = state.hits.sidebar_tab_groups[1].0;
+    let event = |kind, row| {
+        RawInputEvent::Mouse(MouseEvent {
+            kind,
+            column: first.x + 1,
+            row,
+            modifiers: KeyModifiers::empty(),
+        })
+    };
+    // Dragging tab_1 onto the top half of tab_3 would only cross hidden tab_2 — must be a no-op.
+    state.handle_raw_events(vec![
+        event(MouseEventKind::Down(MouseButton::Left), first.y),
+        event(MouseEventKind::Drag(MouseButton::Left), second.y),
+    ]);
+    assert_eq!(state.compose(106, 24).unwrap().cells, original.cells);
+    let release = state.handle_raw_events(vec![event(
+        MouseEventKind::Up(MouseButton::Left),
+        second.y,
+    )]);
+    assert!(release.actions.is_empty());
 }

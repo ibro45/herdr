@@ -112,11 +112,11 @@ pub(crate) fn agent_rows(
                             .terminal_title_stripped
                             .map(|value| ResolvedTokenKind::TerminalTitle(value.to_string())),
                         AgentSidebarToken::Branch => pane_branch(),
-                        AgentSidebarToken::Custom(name) => match context.tokens.get(name) {
-                            Some(value) => Some(ResolvedTokenKind::Custom(value.clone())),
-                            None if name == "space_dock_branch" => pane_branch(),
-                            None => None,
-                        },
+                        AgentSidebarToken::Custom(name) => context
+                            .tokens
+                            .get(name)
+                            .cloned()
+                            .map(ResolvedTokenKind::Custom),
                         AgentSidebarToken::Styled { .. } => None,
                     }?;
                     let style = kind
@@ -241,38 +241,37 @@ mod tests {
     }
 
     #[test]
-    fn space_dock_branch_preset_reads_the_endpoint_branch_as_a_fallback() {
+    fn agent_branch_token_uses_endpoint_branch_without_colliding_with_custom_tokens() {
         let config: AgentsSidebarConfig = toml::from_str(
-            r#"rows = [["state_icon", "terminal_title_stripped"], ["$space_dock_branch", "agent"]]"#,
+            r#"rows = [["state_icon", "terminal_title_stripped"], ["branch", "$branch", "agent"]]"#,
         )
         .unwrap();
         let mut entry = entry();
         let agent = ResolvedToken::unstyled(ResolvedTokenKind::Agent("pi".into()));
-        let row = |entry: &Entry| agent_rows(&config, context(entry), "idle").remove(1);
+        let row = |entry: &Entry, branch: Option<&str>| {
+            let mut ctx = context(entry);
+            ctx.branch = branch;
+            agent_rows(&config, ctx, "idle").remove(1)
+        };
 
-        assert_eq!(row(&entry), vec![agent.clone()]);
-        entry
-            .tokens
-            .insert("branch".into(), "feature/endpoint".into());
+        assert_eq!(row(&entry, None), vec![agent.clone()]);
+        assert_eq!(row(&entry, Some("")), vec![agent.clone()]);
         assert_eq!(
-            row(&entry),
+            row(&entry, Some("feature/endpoint")),
             vec![
                 ResolvedToken::unstyled(ResolvedTokenKind::Branch("feature/endpoint".into())),
-                agent.clone()
+                agent.clone(),
             ]
         );
-        for explicit in ["custom/metadata", ""] {
-            entry
-                .tokens
-                .insert("space_dock_branch".into(), explicit.into());
-            assert_eq!(
-                row(&entry),
-                vec![
-                    ResolvedToken::unstyled(ResolvedTokenKind::Custom(explicit.into())),
-                    agent.clone()
-                ]
-            );
-        }
+        entry.tokens.insert("branch".into(), "custom/branch".into());
+        assert_eq!(
+            row(&entry, Some("custom/branch")),
+            vec![
+                ResolvedToken::unstyled(ResolvedTokenKind::Branch("custom/branch".into())),
+                ResolvedToken::unstyled(ResolvedTokenKind::Custom("custom/branch".into())),
+                agent,
+            ]
+        );
     }
 
     #[test]

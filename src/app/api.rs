@@ -79,6 +79,7 @@ impl App {
             .state
             .apply_workspace_git_statuses(&self.terminal_runtimes, results)
             || panes_changed;
+        self.prune_git_status_cache();
         if changed {
             self.render_dirty.request_generic();
             self.render_notify.notify_one();

@@ -605,6 +605,7 @@ fn unified_rows_keep_pane_order_across_detection() {
         title: None,
         terminal_title: None,
         terminal_title_stripped: None,
+        branch: None,
         agent_status: AgentStatus::Working,
         state_change_seq: 1,
         state_labels: Vec::new(),
@@ -788,4 +789,151 @@ rows = [["state_icon", {token = "workspace", rules = [{equals = "Project", fg = 
         count_cell(&completed),
         crate::protocol::color_to_u32(state.config.palette.overlay0)
     );
+}
+
+#[test]
+fn unified_new_menu_creates_in_the_chosen_space() {
+    let mut config = Config::default();
+    config.ui.sidebar.spaces.unified_tree = true;
+    config.ui.prompt_new_tab_name = false;
+    config.ui.prompt_new_workspace_name = false;
+    let mut data = snapshot();
+    let mut other = data.workspaces[0].clone();
+    other.workspace_id = "ws_2".into();
+    other.label = "Other".into();
+    other.focused = false;
+    data.workspaces.push(other);
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(data));
+    state.set_pane_surface(surface());
+    state.compose(106, 30).unwrap();
+    let button = state.hits.new_workspace;
+    let open = |state: &mut ClientShellState| {
+        state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: button.x,
+            row: button.y,
+            modifiers: KeyModifiers::empty(),
+        })])
+    };
+    assert!(open(&mut state).actions.is_empty());
+    let Some(ClientShellOverlay::ContextMenu(menu)) = &state.overlay else {
+        panic!("expected sidebar creation menu");
+    };
+    assert_eq!(menu.items()[0].label, "New tab in client-shell");
+    let mut outcome = ClientShellInput::default();
+    state.activate_context_menu_item(0, &mut outcome);
+    assert!(
+        matches!(&outcome.actions[..], [ClientShellAction::Endpoint { request, .. }]
+        if matches!(&request.method, crate::api::schema::Method::TabCreate(params)
+            if params.workspace_id.as_deref() == Some("ws_1")))
+    );
+
+    state.open_workspace_context_menu("ws_2".into(), 0, 0);
+    let mut outcome = ClientShellInput::default();
+    state.activate_context_menu_item(0, &mut outcome);
+    assert!(
+        matches!(&outcome.actions[..], [ClientShellAction::Endpoint { request, .. }]
+        if matches!(&request.method, crate::api::schema::Method::TabCreate(params)
+            if params.workspace_id.as_deref() == Some("ws_2")))
+    );
+
+    open(&mut state);
+    let mut outcome = ClientShellInput::default();
+    state.activate_context_menu_item(1, &mut outcome);
+    assert!(
+        matches!(&outcome.actions[..], [ClientShellAction::Endpoint { request, .. }]
+        if matches!(&request.method, crate::api::schema::Method::WorkspaceCreate(_)))
+    );
+}
+
+#[test]
+fn ordinary_sidebar_rows_prefer_pane_then_tab_label_and_empty_folded_heading_does_not_panic() {
+    let mut config = Config::default();
+    config.ui.sidebar.spaces.unified_tree = true;
+    config.ui.sidebar.spaces.show_other_panes = true;
+    let mut data = snapshot();
+    data.workspaces[0].label = String::new();
+    data.tabs[0].label = "1".into();
+    data.panes[0].label = None;
+    data.panes[0].foreground_cwd = Some(String::new());
+    data.panes[0].cwd = Some("/repo/work".into());
+    let mut named_tab = data.tabs[0].clone();
+    named_tab.tab_id = "tab_2".into();
+    named_tab.number = 2;
+    named_tab.label = "logs".into();
+    named_tab.custom_label = true;
+    named_tab.focused = false;
+    data.tabs.push(named_tab);
+    let mut second_pane = data.panes[0].clone();
+    second_pane.pane_id = "pane_2".into();
+    second_pane.tab_id = "tab_2".into();
+    second_pane.focused = false;
+    data.panes.push(second_pane);
+    let mut named_pane = data.panes[0].clone();
+    named_pane.pane_id = "pane_3".into();
+    named_pane.tab_id = "tab_2".into();
+    named_pane.label = Some("viewer".into());
+    named_pane.focused = false;
+    data.panes.push(named_pane);
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(data.clone()));
+    state.set_pane_surface(surface());
+    let frame = state.compose(106, 24).unwrap();
+    let rows = frame_rows(&frame);
+    let row_for = |pane_id: &str| {
+        let rect = state
+            .hits
+            .agents
+            .iter()
+            .find(|(_, id)| id == pane_id)
+            .unwrap()
+            .0;
+        rows[usize::from(rect.y)].clone()
+    };
+    assert!(row_for("pane_1").contains("· 1"), "{}", row_for("pane_1"));
+    assert!(
+        !row_for("pane_1").contains("work"),
+        "numbered tab should not display folder basename: {}",
+        row_for("pane_1")
+    );
+    assert!(
+        row_for("pane_2").contains("· logs"),
+        "{}",
+        row_for("pane_2")
+    );
+    assert!(
+        row_for("pane_3").contains("· viewer"),
+        "{}",
+        row_for("pane_3")
+    );
+
+    // Narrow folded heading with empty workspace label + active status must not underflow.
+    data.agents.push(ClientShellAgent {
+        pane_id: "pane_1".into(),
+        workspace_id: "ws_1".into(),
+        tab_id: "tab_1".into(),
+        name: None,
+        display_agent: None,
+        agent: None,
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        branch: None,
+        agent_status: AgentStatus::Blocked,
+        state_change_seq: 1,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: true,
+    });
+    data.revision += 1;
+    state.set_snapshot(Box::new(data));
+    state.toggle_space_fold("ws_1".into());
+    state.sidebar_width = 8;
+    let mut next_surface = surface();
+    next_surface.projection_revision = 2;
+    state.set_pane_surface(next_surface);
+    state
+        .compose(80, 20)
+        .expect("narrow empty folded heading must not panic");
 }
