@@ -960,6 +960,7 @@ pub(in crate::client::shell) fn workspace_rows(
             branch: workspace.branch.as_deref(),
             state_text: status_text(status),
             ahead_behind: workspace.git_ahead_behind,
+            git_diff: workspace.git_diff,
             tokens: &token_values,
             suppress_git_details: indented,
         },

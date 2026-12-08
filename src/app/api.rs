@@ -34,6 +34,9 @@ impl App {
                 cache_updates,
                 pane_results,
             } => self.handle_git_status_refreshed(results, cache_updates, pane_results),
+            AppEvent::GitDiffStatRefreshed { diffstats } => {
+                self.handle_git_diffstat_refreshed(diffstats)
+            }
             AppEvent::TabBarCommandFinished {
                 generation,
                 segment_index,
@@ -119,6 +122,10 @@ impl App {
             return Vec::new();
         }
 
+        if let AppEvent::GitDiffStatRefreshed { diffstats } = ev {
+            self.handle_git_diffstat_refreshed(diffstats);
+            return Vec::new();
+        }
         if let AppEvent::GitStatusRefreshed {
             results,
             cache_updates,

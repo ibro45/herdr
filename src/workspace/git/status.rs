@@ -89,6 +89,87 @@ pub fn git_status_cache_key_for_space(space: &GitSpaceMetadata) -> PathBuf {
     canonicalize_best_effort_path(&space.repo_root)
 }
 
+/// Probes working-tree dirtiness and line insertions/deletions for `repo_root`.
+/// Clean checkouts return `Some(GitDiffStat::default())` after a single porcelain check.
+pub fn probe_git_diffstat(repo_root: &Path) -> Option<crate::workspace::GitDiffStat> {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo_root)
+        .args([
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=normal",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !status.status.success() {
+        return None;
+    }
+    let porcelain = String::from_utf8_lossy(&status.stdout);
+    let mut untracked = 0usize;
+    let mut has_tracked = false;
+    for line in porcelain.lines() {
+        if line.len() < 2 {
+            continue;
+        }
+        if line.starts_with("??") {
+            untracked += 1;
+        } else {
+            has_tracked = true;
+        }
+    }
+    if !has_tracked && untracked == 0 {
+        return Some(crate::workspace::GitDiffStat::default());
+    }
+    let mut insertions = 0usize;
+    let mut deletions = 0usize;
+    if has_tracked {
+        let diff = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo_root)
+            .args(["--no-optional-locks", "diff", "--numstat", "HEAD"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .or_else(|| {
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(repo_root)
+                    .args(["--no-optional-locks", "diff", "--numstat"])
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .ok()
+                    .filter(|out| out.status.success())
+            });
+        if let Some(output) = diff {
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let mut parts = line.split('\t');
+                let Some(ins) = parts.next() else {
+                    continue;
+                };
+                let Some(del) = parts.next() else {
+                    continue;
+                };
+                if let Ok(count) = ins.parse::<usize>() {
+                    insertions = insertions.saturating_add(count);
+                }
+                if let Ok(count) = del.parse::<usize>() {
+                    deletions = deletions.saturating_add(count);
+                }
+            }
+        }
+    }
+    Some(crate::workspace::GitDiffStat {
+        insertions,
+        deletions,
+        untracked,
+        dirty: true,
+    })
+}
+
 #[cfg(test)]
 pub fn git_status_snapshot_for_cwd(
     cwd: &Path,

@@ -122,6 +122,19 @@ pub(crate) fn resolved_token_spans(
                     + usize::from(*behind > 0) * display_width(&format!("↓{behind}"))
                     + usize::from(*ahead > 0 && *behind > 0)
             }
+            ResolvedTokenKind::GitDiff {
+                insertions,
+                deletions,
+                dirty,
+            } => {
+                if *insertions == 0 && *deletions == 0 {
+                    usize::from(*dirty)
+                } else {
+                    usize::from(*insertions > 0) * display_width(&format!("+{insertions}"))
+                        + usize::from(*deletions > 0) * display_width(&format!("-{deletions}"))
+                        + usize::from(*insertions > 0 && *deletions > 0)
+                }
+            }
             _ => 0,
         })
         .collect::<Vec<_>>();
@@ -263,6 +276,37 @@ pub(crate) fn resolved_token_spans(
                         format!("↓{behind}"),
                         apply_token_style(Style::default().fg(palette.red), token.style),
                     ));
+                }
+            }
+            ResolvedTokenKind::GitDiff {
+                insertions,
+                deletions,
+                dirty,
+            } => {
+                if *insertions == 0 && *deletions == 0 && *dirty {
+                    spans.push(Span::styled(
+                        "*",
+                        apply_token_style(Style::default().fg(palette.yellow), token.style),
+                    ));
+                } else {
+                    if *insertions > 0 {
+                        spans.push(Span::styled(
+                            format!("+{insertions}"),
+                            apply_token_style(Style::default().fg(palette.green), token.style),
+                        ));
+                    }
+                    if *insertions > 0 && *deletions > 0 {
+                        spans.push(Span::styled(
+                            " ",
+                            apply_token_style(Style::default(), token.style),
+                        ));
+                    }
+                    if *deletions > 0 {
+                        spans.push(Span::styled(
+                            format!("-{deletions}"),
+                            apply_token_style(Style::default().fg(palette.red), token.style),
+                        ));
+                    }
                 }
             }
             ResolvedTokenKind::TerminalTitle(text) | ResolvedTokenKind::Custom(text) => {

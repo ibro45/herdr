@@ -1431,6 +1431,7 @@ fn next_needs_input_jumps_across_online_remote_endpoints() {
         terminal_title: None,
         terminal_title_stripped: None,
         branch: None,
+        git_diff: None,
         agent_status: AgentStatus::Blocked,
         state_change_seq: 1,
         state_changed_at_secs: None,

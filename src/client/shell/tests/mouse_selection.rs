@@ -1338,6 +1338,7 @@ fn unified_space_clicks_both_agent_lines_and_tracks_tab_bar_focus() {
             terminal_title: None,
             terminal_title_stripped: Some(pane_id.into()),
             branch: None,
+            git_diff: None,
             agent_status: AgentStatus::Working,
             state_change_seq: 1,
             state_changed_at_secs: None,
@@ -1560,6 +1561,7 @@ fn unified_space_renders_and_focuses_each_agent_in_a_shared_tab() {
             terminal_title: None,
             terminal_title_stripped: Some(title.into()),
             branch: None,
+            git_diff: None,
             agent_status: if id == "pane_1" {
                 AgentStatus::Working
             } else {
@@ -1740,6 +1742,7 @@ fn sidebar_tab_drag_ignores_phantom_reorder_across_hidden_ordinary_tab() {
             terminal_title: None,
             terminal_title_stripped: Some(pane_id.into()),
             branch: None,
+            git_diff: None,
             agent_status: AgentStatus::Working,
             state_change_seq: 1,
             state_changed_at_secs: None,

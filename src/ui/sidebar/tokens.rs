@@ -22,6 +22,7 @@ pub(crate) enum ResolvedTokenKind {
     TerminalTitle(String),
     Branch(String),
     GitStatus { ahead: usize, behind: usize },
+    GitDiff { insertions: usize, deletions: usize, dirty: bool },
     Custom(String),
 }
 
@@ -38,7 +39,7 @@ impl ResolvedTokenKind {
             | Self::TerminalTitle(value)
             | Self::Branch(value)
             | Self::Custom(value) => Some(value),
-            Self::StateIcon | Self::GitStatus { .. } => None,
+            Self::StateIcon | Self::GitStatus { .. } | Self::GitDiff { .. } => None,
         }
     }
 }
@@ -67,6 +68,8 @@ pub(crate) struct AgentTokenContext<'a> {
     pub(crate) branch: Option<&'a str>,
     /// Compact elapsed duration since last state transition; `None` when unknown.
     pub(crate) state_elapsed: Option<&'a str>,
+    /// Working-tree dirty/diffstat summary for the pane checkout.
+    pub(crate) git_diff: Option<crate::workspace::GitDiffStat>,
     pub(crate) tokens: &'a std::collections::HashMap<String, String>,
 }
 
@@ -120,6 +123,14 @@ pub(crate) fn agent_rows(
                             .state_elapsed
                             .filter(|elapsed| !elapsed.is_empty())
                             .map(|elapsed| ResolvedTokenKind::StateElapsed(elapsed.to_owned())),
+                        AgentSidebarToken::GitDiff => context
+                            .git_diff
+                            .filter(|stat| !stat.is_empty())
+                            .map(|stat| ResolvedTokenKind::GitDiff {
+                                insertions: stat.insertions,
+                                deletions: stat.deletions,
+                                dirty: stat.dirty,
+                            }),
                         AgentSidebarToken::Custom(name) => context
                             .tokens
                             .get(name)
@@ -143,6 +154,7 @@ pub(crate) struct SpaceTokenContext<'a> {
     pub(crate) branch: Option<&'a str>,
     pub(crate) state_text: &'a str,
     pub(crate) ahead_behind: Option<(usize, usize)>,
+    pub(crate) git_diff: Option<crate::workspace::GitDiffStat>,
     pub(crate) tokens: &'a std::collections::HashMap<String, String>,
     pub(crate) suppress_git_details: bool,
 }
@@ -176,6 +188,15 @@ pub(crate) fn space_rows(
                             .filter(|(ahead, behind)| *ahead > 0 || *behind > 0)
                             .map(|(ahead, behind)| ResolvedTokenKind::GitStatus { ahead, behind }),
                         SpaceSidebarToken::GitStatus => None,
+                        SpaceSidebarToken::GitDiff if !context.suppress_git_details => context
+                            .git_diff
+                            .filter(|stat| !stat.is_empty())
+                            .map(|stat| ResolvedTokenKind::GitDiff {
+                                insertions: stat.insertions,
+                                deletions: stat.deletions,
+                                dirty: stat.dirty,
+                            }),
+                        SpaceSidebarToken::GitDiff => None,
                         SpaceSidebarToken::Custom(name) => context
                             .tokens
                             .get(name)
@@ -196,7 +217,10 @@ pub(crate) fn space_rows(
 
 pub(crate) fn separator(previous: &ResolvedToken, current: &ResolvedToken) -> &'static str {
     if matches!(previous.kind, ResolvedTokenKind::StateIcon)
-        || matches!(current.kind, ResolvedTokenKind::GitStatus { .. })
+        || matches!(
+            current.kind,
+            ResolvedTokenKind::GitStatus { .. } | ResolvedTokenKind::GitDiff { .. }
+        )
     {
         " "
     } else {
@@ -245,6 +269,7 @@ mod tests {
             canonical_agent: entry.canonical_agent,
             branch: entry.tokens.get("branch").map(String::as_str),
             state_elapsed: None,
+            git_diff: None,
             tokens: &entry.tokens,
         }
     }
@@ -383,6 +408,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, dim = true }] }]]
                     branch: None,
                     state_text: "working",
                     ahead_behind: None,
+                    git_diff: None,
                     suppress_git_details: false,
                     tokens: &entry.tokens,
                 },
@@ -432,6 +458,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
                     branch: None,
                     state_text: "working",
                     ahead_behind: None,
+                    git_diff: None,
                     suppress_git_details: false,
                     tokens: &entry.tokens,
                 },
@@ -601,6 +628,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
                     branch: Some("worktree/feature"),
                     state_text: "idle",
                     ahead_behind: Some((2, 1)),
+                    git_diff: None,
                     tokens: &std::collections::HashMap::new(),
                     suppress_git_details: true,
                 },
@@ -628,6 +656,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
                     branch: None,
                     state_text: "idle",
                     ahead_behind: None,
+                    git_diff: None,
                     tokens: &tokens,
                     suppress_git_details: false,
                 },
@@ -635,6 +664,39 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             vec![vec![ResolvedToken::unstyled(ResolvedTokenKind::Custom(
                 "2 changes".into()
             ))]]
+        );
+    }
+
+    #[test]
+    fn git_diff_token_resolves_dirty_and_diffstat_counts_and_omits_clean() {
+        let config: AgentsSidebarConfig = toml::from_str(
+            r#"rows = [["state_icon", "terminal_title_stripped"], ["branch", "git_diff", "agent"]]"#,
+        )
+        .unwrap();
+        let entry = entry();
+        let mut ctx = context(&entry);
+        ctx.git_diff = Some(crate::workspace::GitDiffStat::default());
+        assert_eq!(
+            agent_rows(&config, ctx, "idle").remove(1),
+            vec![ResolvedToken::unstyled(ResolvedTokenKind::Agent("pi".into()))]
+        );
+        let mut ctx = context(&entry);
+        ctx.git_diff = Some(crate::workspace::GitDiffStat {
+            insertions: 12,
+            deletions: 3,
+            untracked: 1,
+            dirty: true,
+        });
+        assert_eq!(
+            agent_rows(&config, ctx, "idle").remove(1),
+            vec![
+                ResolvedToken::unstyled(ResolvedTokenKind::GitDiff {
+                    insertions: 12,
+                    deletions: 3,
+                    dirty: true,
+                }),
+                ResolvedToken::unstyled(ResolvedTokenKind::Agent("pi".into())),
+            ]
         );
     }
 }

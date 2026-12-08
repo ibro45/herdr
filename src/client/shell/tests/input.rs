@@ -1027,6 +1027,7 @@ fn sidebar_cursor_does_not_focus_or_acknowledge() {
         terminal_title: None,
         terminal_title_stripped: None,
         branch: None,
+        git_diff: None,
         agent_status: AgentStatus::Working,
         state_change_seq: 1,
         state_changed_at_secs: None,

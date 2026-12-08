@@ -191,6 +191,10 @@ pub enum AppEvent {
         cache_updates: Vec<(std::path::PathBuf, GitStatusCacheEntry)>,
         pane_results: Vec<crate::workspace::PaneGitStatus>,
     },
+    /// Background git working-tree dirty/diffstat probe completed.
+    GitDiffStatRefreshed {
+        diffstats: Vec<(std::path::PathBuf, crate::workspace::GitDiffStat)>,
+    },
     /// Background validation of a saved membership after session restore.
     RestoredWorktreeSpaceChecked {
         workspace_id: String,

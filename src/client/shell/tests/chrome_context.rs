@@ -606,6 +606,7 @@ fn unified_rows_keep_pane_order_across_detection() {
         terminal_title: None,
         terminal_title_stripped: None,
         branch: None,
+        git_diff: None,
         agent_status: AgentStatus::Working,
         state_change_seq: 1,
         state_changed_at_secs: None,
@@ -921,6 +922,7 @@ fn ordinary_sidebar_rows_prefer_pane_then_tab_label_and_empty_folded_heading_doe
         terminal_title: None,
         terminal_title_stripped: None,
         branch: None,
+        git_diff: None,
         agent_status: AgentStatus::Blocked,
         state_change_seq: 1,
         state_changed_at_secs: None,
@@ -999,6 +1001,7 @@ fn unified_sidebar_pin_settle_auto_unsettle_and_fold_idle_spaces() {
         terminal_title: None,
         terminal_title_stripped: Some("Worker".into()),
         branch: None,
+        git_diff: None,
         agent_status: AgentStatus::Idle,
         state_change_seq: 1,
         state_changed_at_secs: Some(

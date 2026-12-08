@@ -135,6 +135,9 @@ impl App {
         let refresh_repo_discovery = self.git_identity_refresh_requested
             || now.saturating_duration_since(self.last_git_repo_discovery_refresh)
                 >= GIT_REPO_DISCOVERY_REFRESH_INTERVAL;
+        let refresh_diffstat = self.git_diffstat_demand()
+            && now.saturating_duration_since(self.last_git_diffstat_refresh)
+                >= std::time::Duration::from_secs(5);
         let workspaces = self.workspace_git_refresh_items(refresh_repo_discovery);
         // An agent's current checkout is an endpoint fact: remote clients may
         // render it even when this server's own sidebar config does not.
@@ -171,6 +174,30 @@ impl App {
                 HashMap::new()
             };
             let panes = refresh_pane_git_branches(pane_items, &cache, &mut probed);
+            if refresh_diffstat {
+                let mut seen_roots = std::collections::HashSet::new();
+                let mut diffstats = Vec::new();
+                for root in output
+                    .results
+                    .iter()
+                    .filter(|status| status.branch.is_some() || status.space.is_some())
+                    .map(|status| &status.status_cache_key)
+                    .chain(
+                        panes
+                            .results
+                            .iter()
+                            .filter(|status| status.branch.is_some())
+                            .map(|status| &status.status_cache_key),
+                    )
+                {
+                    if seen_roots.insert(root.clone()) {
+                        if let Some(stat) = crate::workspace::probe_git_diffstat(root) {
+                            diffstats.push((root.clone(), stat));
+                        }
+                    }
+                }
+                let _ = event_tx.blocking_send(AppEvent::GitDiffStatRefreshed { diffstats });
+            }
             output.cache_updates.extend(panes.cache_updates);
             let _ = event_tx.blocking_send(AppEvent::GitStatusRefreshed {
                 results: output.results,
@@ -190,6 +217,9 @@ impl App {
         self.git_identity_refresh_requested = false;
         if refresh_repo_discovery {
             self.last_git_repo_discovery_refresh = now;
+        }
+        if refresh_diffstat {
+            self.last_git_diffstat_refresh = now;
         }
     }
 
@@ -216,8 +246,63 @@ impl App {
             && !self.state.workspaces.is_empty()
             && (self.git_identity_refresh_requested
                 || !self.git_refresh_demand().is_empty()
+                || self.git_diffstat_demand()
                 || self.pane_git_agents_present))
             .then_some(self.last_git_remote_status_refresh + GIT_REMOTE_STATUS_REFRESH_INTERVAL)
+    }
+
+    fn git_diffstat_demand(&self) -> bool {
+        self.state
+            .sidebar_spaces
+            .rows
+            .iter()
+            .flatten()
+            .any(|token| matches!(token.parts().0, crate::config::SpaceSidebarToken::GitDiff))
+            || std::iter::once(&self.state.sidebar_agents.rows)
+                .chain(self.state.sidebar_agents.rows_by_agent.values())
+                .flatten()
+                .flatten()
+                .any(|token| matches!(token.parts().0, crate::config::AgentSidebarToken::GitDiff))
+    }
+
+    pub(crate) fn handle_git_diffstat_refreshed(
+        &mut self,
+        diffstats: Vec<(PathBuf, crate::workspace::GitDiffStat)>,
+    ) -> bool {
+        let mut changed = false;
+        for (key, stat) in diffstats {
+            if self.git_diffstats.get(&key) != Some(&stat) {
+                self.git_diffstats.insert(key, stat);
+                changed = true;
+            }
+        }
+        if changed {
+            self.render_dirty.request_generic();
+            self.render_notify.notify_one();
+        }
+        changed
+    }
+
+    pub(crate) fn cached_git_diffstat(
+        &self,
+        cache_key: &std::path::Path,
+    ) -> Option<crate::workspace::GitDiffStat> {
+        self.git_diffstats
+            .get(cache_key)
+            .copied()
+            .filter(|stat| !stat.is_empty())
+    }
+
+    pub(crate) fn cached_pane_git_diffstat(
+        &self,
+        terminal_id: &str,
+        current_cwd: &std::path::Path,
+    ) -> Option<crate::workspace::GitDiffStat> {
+        let status = self
+            .pane_git_statuses
+            .get(terminal_id)
+            .filter(|status| status.cwd == current_cwd)?;
+        self.cached_git_diffstat(&status.status_cache_key)
     }
 
     fn git_refresh_demand(&self) -> GitStatusRefreshDemand {
@@ -294,6 +379,8 @@ impl App {
             )
             .collect();
         self.git_status_cache
+            .retain(|key, _| active_keys.contains(key.as_path()));
+        self.git_diffstats
             .retain(|key, _| active_keys.contains(key.as_path()));
     }
 
@@ -1259,5 +1346,33 @@ mod tests {
             tokio::sync::mpsc::unbounded_channel().1,
             crate::api::EventHub::default(),
         )
+    }
+
+    #[test]
+    fn probe_git_diffstat_reports_clean_untracked_and_line_counts() {
+        let (base, repo, _, _) = two_branch_worktrees("diffstat");
+        // Clean repo -> empty diffstat.
+        let clean = crate::workspace::probe_git_diffstat(&repo).unwrap();
+        assert!(clean.is_empty());
+
+        // Untracked file -> dirty with untracked = 1, 0 insertions/deletions.
+        std::fs::write(repo.join("notes.txt"), "hello\n").unwrap();
+        let untracked = crate::workspace::probe_git_diffstat(&repo).unwrap();
+        assert!(untracked.dirty);
+        assert_eq!(untracked.untracked, 1);
+        assert_eq!(untracked.insertions, 0);
+        assert_eq!(untracked.deletions, 0);
+
+        // Tracked modification -> insertions & deletions counted.
+        std::fs::write(repo.join("tracked.txt"), "line1\nline2\n").unwrap();
+        run_git(&repo, &["add", "tracked.txt"]);
+        run_git(&repo, &["commit", "--quiet", "-m", "add tracked"]);
+        std::fs::write(repo.join("tracked.txt"), "line1\nchanged\nextra\n").unwrap();
+        let modified = crate::workspace::probe_git_diffstat(&repo).unwrap();
+        assert!(modified.dirty);
+        assert_eq!(modified.insertions, 2);
+        assert_eq!(modified.deletions, 1);
+
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

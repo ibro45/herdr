@@ -86,6 +86,7 @@ pub(super) fn snapshot_with_completions(
                 custom_label: state.custom_name.is_some(),
                 branch: state.branch(),
                 git_ahead_behind: state.git_ahead_behind(),
+                git_diff: app.cached_git_diffstat(&state.cached_git_status_key),
                 tokens,
                 worktree: workspace
                     .worktree
@@ -177,6 +178,13 @@ pub(super) fn snapshot_with_completions(
                         })
                         .map(str::to_owned)
                 });
+            let git_diff = agent
+                .foreground_cwd
+                .as_deref()
+                .or(agent.cwd.as_deref())
+                .and_then(|cwd| {
+                    app.cached_pane_git_diffstat(&agent.terminal_id, std::path::Path::new(cwd))
+                });
             protocol::ClientShellAgent {
                 pane_id,
                 workspace_id: agent.workspace_id,
@@ -188,6 +196,7 @@ pub(super) fn snapshot_with_completions(
                 terminal_title: agent.terminal_title,
                 terminal_title_stripped: agent.terminal_title_stripped,
                 branch,
+                git_diff,
                 agent_status: agent.agent_status,
                 state_change_seq: agent.state_change_seq,
                 state_changed_at_secs: app

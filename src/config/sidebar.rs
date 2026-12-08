@@ -119,6 +119,8 @@ pub enum AgentSidebarToken {
     Branch,
     /// Compact elapsed duration since the agent's last state transition (e.g., `4m`).
     StateElapsed,
+    /// Compact working-tree dirty / diffstat badge (e.g., `+42 -11` or `*`).
+    GitDiff,
     Custom(String),
     Styled {
         token: Box<AgentSidebarToken>,
@@ -134,6 +136,7 @@ pub enum SpaceSidebarToken {
     Workspace,
     Branch,
     GitStatus,
+    GitDiff,
     Custom(String),
     Styled {
         token: Box<SpaceSidebarToken>,
@@ -285,6 +288,7 @@ fn agent_token_name(token: &AgentSidebarToken) -> String {
         AgentSidebarToken::TerminalTitleStripped => "terminal_title_stripped".into(),
         AgentSidebarToken::Branch => "branch".into(),
         AgentSidebarToken::StateElapsed => "state_elapsed".into(),
+        AgentSidebarToken::GitDiff => "git_diff".into(),
         AgentSidebarToken::Custom(name) => format!("${name}"),
         AgentSidebarToken::Styled { token, .. } => agent_token_name(token),
     }
@@ -297,6 +301,7 @@ fn space_token_name(token: &SpaceSidebarToken) -> String {
         SpaceSidebarToken::Workspace => "workspace".into(),
         SpaceSidebarToken::Branch => "branch".into(),
         SpaceSidebarToken::GitStatus => "git_status".into(),
+        SpaceSidebarToken::GitDiff => "git_diff".into(),
         SpaceSidebarToken::Custom(name) => format!("${name}"),
         SpaceSidebarToken::Styled { token, .. } => space_token_name(token),
     }
@@ -346,6 +351,7 @@ impl<'de> Deserialize<'de> for AgentSidebarToken {
                 ("terminal_title_stripped", Self::TerminalTitleStripped),
                 ("branch", Self::Branch),
                 ("state_elapsed", Self::StateElapsed),
+                ("git_diff", Self::GitDiff),
             ],
         )
         .map_err(serde::de::Error::custom)?;
@@ -395,6 +401,7 @@ impl<'de> Deserialize<'de> for SpaceSidebarToken {
                 ("workspace", Self::Workspace),
                 ("branch", Self::Branch),
                 ("git_status", Self::GitStatus),
+                ("git_diff", Self::GitDiff),
             ],
         )
         .map_err(serde::de::Error::custom)?;

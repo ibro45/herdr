@@ -286,6 +286,7 @@ mod tests {
             terminal_title: None,
             terminal_title_stripped: None,
             branch: None,
+            git_diff: None,
             agent_status: status,
             state_change_seq: sequence,
             state_changed_at_secs: None,

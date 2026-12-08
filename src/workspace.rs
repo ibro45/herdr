@@ -24,7 +24,8 @@ pub(crate) use self::{git::git_status_snapshot_for_cwd_with_demand, tab::MovedPa
 pub use self::{
     git::{
         derive_label_from_cwd, fallback_label_from_cwd, git_branch, git_space_metadata,
-        git_status_cache_key, GitSpaceMetadata, GitStatusCacheEntry, GitStatusRefreshDemand,
+        git_status_cache_key, probe_git_diffstat, GitSpaceMetadata, GitStatusCacheEntry,
+        GitStatusRefreshDemand,
     },
     tab::{NewPane, Tab},
 };
@@ -48,6 +49,21 @@ pub struct WorkspaceGitStatus {
     pub branch: Option<String>,
     pub ahead_behind: Option<(usize, usize)>,
     pub space: Option<GitSpaceMetadata>,
+}
+
+/// Compact working-tree dirty & diffstat summary for a Git checkout.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GitDiffStat {
+    pub insertions: usize,
+    pub deletions: usize,
+    pub untracked: usize,
+    pub dirty: bool,
+}
+
+impl GitDiffStat {
+    pub fn is_empty(&self) -> bool {
+        !self.dirty && self.insertions == 0 && self.deletions == 0 && self.untracked == 0
+    }
 }
 
 /// Branch of the checkout a pane's foreground process is working in, probed in

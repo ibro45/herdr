@@ -1650,6 +1650,10 @@ impl AppState {
                 let _ = pane_results;
                 Vec::new()
             }
+            AppEvent::GitDiffStatRefreshed { diffstats } => {
+                let _ = diffstats;
+                Vec::new()
+            }
             AppEvent::RestoredWorktreeSpaceChecked {
                 workspace_id,
                 expected,

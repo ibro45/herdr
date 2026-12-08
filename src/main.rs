@@ -350,7 +350,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # accent = "cyan"
 
 # Expanded agent rows. Built-ins are state_icon, state_text, state_elapsed, machine, workspace,
-# tab, pane, agent, branch, terminal_title, and terminal_title_stripped.
+# tab, pane, agent, branch, git_diff, terminal_title, and terminal_title_stripped.
 # Custom values reported through pane metadata use a $name token.
 # A token occurrence may be styled with { token = "workspace", fg = "#89b4fa", bold = true, dim = false }.
 # Omitted style fields preserve the contextual default.
@@ -370,7 +370,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # timeout_seconds = 5
 # max_rows = 6
 
-# Expanded space rows. Built-ins are state_icon, state_text, workspace, branch, and git_status.
+# Expanded space rows. Built-ins are state_icon, state_text, workspace, branch, git_status, and git_diff.
 # Custom values reported through workspace metadata use a $name token, for example $jj_status.
 # Inline token styles accept strict #RGB/#RRGGBB foregrounds plus bold and dim booleans.
 # [ui.sidebar.spaces]

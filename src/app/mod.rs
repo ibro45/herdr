@@ -117,6 +117,7 @@ pub struct App {
     pub(crate) last_api_notification_at: Option<Instant>,
     pub(crate) last_git_remote_status_refresh: Instant,
     pub(crate) last_git_repo_discovery_refresh: Instant,
+    pub(crate) last_git_diffstat_refresh: Instant,
     pub(crate) git_refresh_in_flight: bool,
     pub(crate) git_refresh_due_after_in_flight: bool,
     pub(crate) git_identity_refresh_requested: bool,
@@ -126,6 +127,7 @@ pub struct App {
         Vec<(String, crate::workspace::WorktreeSpaceMembership)>,
     pub(crate) restored_worktree_validation_retry_at: Option<Instant>,
     pub(crate) git_status_cache: HashMap<std::path::PathBuf, crate::workspace::GitStatusCacheEntry>,
+    pub(crate) git_diffstats: HashMap<std::path::PathBuf, crate::workspace::GitDiffStat>,
     /// Latest background branch probe per agent pane, keyed by terminal. Read-only
     /// for snapshots; valid only while the pane still reports the probed cwd.
     pub(crate) pane_git_statuses:
@@ -639,6 +641,7 @@ impl App {
             event_rx,
             last_git_remote_status_refresh: Instant::now() - GIT_REMOTE_STATUS_REFRESH_INTERVAL,
             last_git_repo_discovery_refresh: Instant::now(),
+            last_git_diffstat_refresh: Instant::now() - std::time::Duration::from_secs(5),
             git_refresh_in_flight: false,
             git_refresh_due_after_in_flight: false,
             git_identity_refresh_requested: false,
@@ -646,6 +649,7 @@ impl App {
             pending_restored_worktree_spaces: Vec::new(),
             restored_worktree_validation_retry_at: None,
             git_status_cache: HashMap::new(),
+            git_diffstats: HashMap::new(),
             pane_git_statuses: HashMap::new(),
             // Restore requests an identity refresh, whose scan sets this; later
             // agents arrive through pane state updates.
