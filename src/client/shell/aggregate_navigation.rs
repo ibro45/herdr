@@ -314,16 +314,17 @@ impl<'a> NavigatorLayout<'a> {
     }
 }
 
-fn next_blocked_pane(snapshot: &ClientShellSnapshot) -> Option<&str> {
-    let blocked = snapshot
+fn next_pane_with_status(
+    snapshot: &ClientShellSnapshot,
+    status: AgentStatus,
+) -> Option<&str> {
+    let matching = snapshot
         .agents
         .iter()
-        .filter(|agent| {
-            matches_navigator_filter(ClientNavigatorFilter::Blocked, agent.agent_status)
-        })
+        .filter(|agent| agent.agent_status == status)
         .map(|agent| agent.pane_id.as_str())
         .collect::<HashSet<_>>();
-    if blocked.is_empty() {
+    if matching.is_empty() {
         return None;
     }
     let layout = NavigatorLayout::new(snapshot);
@@ -343,7 +344,7 @@ fn next_blocked_pane(snapshot: &ClientShellSnapshot) -> Option<&str> {
         let pane_id = pane.pane_id.as_str();
         if Some(pane_id) == snapshot.focused_pane_id.as_deref() {
             after_current = true;
-        } else if blocked.contains(pane_id) {
+        } else if matching.contains(pane_id) {
             if after_current {
                 return Some(pane_id);
             }
@@ -353,14 +354,15 @@ fn next_blocked_pane(snapshot: &ClientShellSnapshot) -> Option<&str> {
     wrapped
 }
 
-pub(super) fn next_blocked_target(
+fn next_target_with_status(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     active_snapshot: Option<&ClientShellSnapshot>,
+    status: AgentStatus,
 ) -> Option<(ClientEndpointId, String)> {
-    // Cycle blocked panes on the active machine first; fall back to other online machines
-    // only when no other blocked pane exists on the active machine.
-    if let Some(pane_id) = active_snapshot.and_then(next_blocked_pane) {
+    // Cycle matching panes on the active machine first; fall back to other online machines
+    // only when no other matching pane exists on the active machine.
+    if let Some(pane_id) = active_snapshot.and_then(|snap| next_pane_with_status(snap, status)) {
         return Some((active_endpoint_id.clone(), pane_id.to_owned()));
     }
     let active_index = endpoints
@@ -378,15 +380,13 @@ pub(super) fn next_blocked_target(
         let Some(snapshot) = endpoint.snapshot.as_deref() else {
             continue;
         };
-        let blocked = snapshot
+        let matching = snapshot
             .agents
             .iter()
-            .filter(|agent| {
-                matches_navigator_filter(ClientNavigatorFilter::Blocked, agent.agent_status)
-            })
+            .filter(|agent| agent.agent_status == status)
             .map(|agent| agent.pane_id.as_str())
             .collect::<HashSet<_>>();
-        if blocked.is_empty() {
+        if matching.is_empty() {
             continue;
         }
         let layout = NavigatorLayout::new(snapshot);
@@ -400,12 +400,46 @@ pub(super) fn next_blocked_target(
             .flatten()
             .filter_map(|tab| layout.panes_by_tab.get(tab.tab_id.as_str()))
             .flatten()
-            .find(|pane| blocked.contains(pane.pane_id.as_str()))
+            .find(|pane| matching.contains(pane.pane_id.as_str()))
         {
             return Some((endpoint.endpoint_id.clone(), pane.pane_id.clone()));
         }
     }
     None
+}
+
+pub(super) fn next_blocked_target(
+    endpoints: &[ClientShellEndpoint],
+    active_endpoint_id: &ClientEndpointId,
+    active_snapshot: Option<&ClientShellSnapshot>,
+) -> Option<(ClientEndpointId, String)> {
+    next_target_with_status(
+        endpoints,
+        active_endpoint_id,
+        active_snapshot,
+        AgentStatus::Blocked,
+    )
+}
+
+pub(super) fn next_attention_target(
+    endpoints: &[ClientShellEndpoint],
+    active_endpoint_id: &ClientEndpointId,
+    active_snapshot: Option<&ClientShellSnapshot>,
+) -> Option<(ClientEndpointId, String)> {
+    next_target_with_status(
+        endpoints,
+        active_endpoint_id,
+        active_snapshot,
+        AgentStatus::Blocked,
+    )
+    .or_else(|| {
+        next_target_with_status(
+            endpoints,
+            active_endpoint_id,
+            active_snapshot,
+            AgentStatus::Done,
+        )
+    })
 }
 
 pub(super) fn navigator_rows(

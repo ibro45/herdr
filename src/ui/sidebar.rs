@@ -129,6 +129,7 @@ pub(crate) fn resolved_token_spans(
         .iter()
         .map(|token| match &token.kind {
             ResolvedTokenKind::StateText(text)
+            | ResolvedTokenKind::StateElapsed(text)
             | ResolvedTokenKind::Machine(text)
             | ResolvedTokenKind::Workspace(text)
             | ResolvedTokenKind::Tab(text)
@@ -236,6 +237,7 @@ pub(crate) fn resolved_token_spans(
                 apply_token_style(workspace_style, token.style),
             )),
             ResolvedTokenKind::Machine(text)
+            | ResolvedTokenKind::StateElapsed(text)
             | ResolvedTokenKind::Tab(text)
             | ResolvedTokenKind::Pane(text)
             | ResolvedTokenKind::Agent(text)

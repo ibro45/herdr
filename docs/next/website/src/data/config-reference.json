@@ -629,7 +629,31 @@
           "key": "keys.next_needs_input",
           "type": "keybinding",
           "default": "unset",
-          "description": "Focus the next agent that needs input on the active machine. Unset by default."
+          "description": "Focus the next agent that needs input across online machines. Unset by default."
+        },
+        {
+          "key": "keys.next_attention",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Focus the next blocked agent, or next unread done agent if none are blocked. Unset by default."
+        },
+        {
+          "key": "keys.fold_idle_spaces",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Fold idle Spaces and expand Spaces with active or attention agents. Unset by default."
+        },
+        {
+          "key": "keys.fold_all_spaces",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Fold all Spaces in the unified sidebar. Unset by default."
+        },
+        {
+          "key": "keys.expand_all_spaces",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Expand all folded Spaces in the unified sidebar. Unset by default."
         },
         {
           "key": "keys.focus_agent",

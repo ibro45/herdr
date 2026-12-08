@@ -1340,6 +1340,7 @@ fn unified_space_clicks_both_agent_lines_and_tracks_tab_bar_focus() {
             branch: None,
             agent_status: AgentStatus::Working,
             state_change_seq: 1,
+            state_changed_at_secs: None,
             state_labels: Vec::new(),
             tokens: vec![("launcher".into(), "shell".into())],
             focused: false,
@@ -1565,6 +1566,7 @@ fn unified_space_renders_and_focuses_each_agent_in_a_shared_tab() {
                 AgentStatus::Blocked
             },
             state_change_seq: 1,
+            state_changed_at_secs: None,
             state_labels: Vec::new(),
             tokens: vec![("launcher".into(), "shell".into())],
             focused: id == "pane_1",
@@ -1740,6 +1742,7 @@ fn sidebar_tab_drag_ignores_phantom_reorder_across_hidden_ordinary_tab() {
             branch: None,
             agent_status: AgentStatus::Working,
             state_change_seq: 1,
+            state_changed_at_secs: None,
             state_labels: Vec::new(),
             tokens: Vec::new(),
             focused: pane_id == "pane_1",

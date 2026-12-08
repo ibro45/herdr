@@ -86,21 +86,35 @@ impl ClientShellState {
         point: (u16, u16),
         outcome: &mut ClientShellInput,
     ) -> bool {
-        let Some((endpoint_id, pane_id)) = self
+        if let Some((endpoint_id, pane_id)) = self
             .hits
             .endpoint_agents
             .iter()
             .find(|(rect, _, _)| super::contains(*rect, point))
             .map(|(_, endpoint_id, pane_id)| (endpoint_id.clone(), pane_id.clone()))
-        else {
-            return false;
-        };
-        self.focus_or_activate(
-            endpoint_id,
-            ClientEndpointFocusTarget::Pane(pane_id),
-            outcome,
-        );
-        true
+        {
+            self.focus_or_activate(
+                endpoint_id,
+                ClientEndpointFocusTarget::Pane(pane_id),
+                outcome,
+            );
+            return true;
+        }
+        if let Some((endpoint_id, tab_id)) = self
+            .hits
+            .endpoint_space_tabs
+            .iter()
+            .find(|(rect, _, _)| super::contains(*rect, point))
+            .map(|(_, endpoint_id, tab_id)| (endpoint_id.clone(), tab_id.clone()))
+        {
+            self.focus_or_activate(
+                endpoint_id,
+                ClientEndpointFocusTarget::Tab(tab_id),
+                outcome,
+            );
+            return true;
+        }
+        false
     }
 
     pub(super) fn handle_endpoint_navigation(

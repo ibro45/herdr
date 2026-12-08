@@ -6,6 +6,28 @@ pub(in crate::client::shell) enum SpaceChild<'a> {
     Agent(super::super::agent_sidebar::AgentRow, &'a str),
     Pane(&'a crate::protocol::ClientShellPane, &'a ClientShellTab),
     Tab(&'a ClientShellTab),
+    SettledToggle {
+        workspace_id: &'a str,
+        count: usize,
+        expanded: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::client::shell) struct PaneInboxView<'a> {
+    pub(in crate::client::shell) pinned: &'a HashSet<String>,
+    pub(in crate::client::shell) settled: &'a HashSet<String>,
+    pub(in crate::client::shell) expanded_settled: &'a HashSet<String>,
+}
+
+impl SpaceChild<'_> {
+    fn pane_id(&self) -> Option<&str> {
+        match self {
+            Self::Agent(row, _) => Some(row.pane_id.as_str()),
+            Self::Pane(pane, _) => Some(pane.pane_id.as_str()),
+            Self::Tab(_) | Self::SettledToggle { .. } => None,
+        }
+    }
 }
 
 const FOLDED_STATUSES: [AgentStatus; 3] = [
@@ -15,12 +37,16 @@ const FOLDED_STATUSES: [AgentStatus; 3] = [
 ];
 
 #[derive(Default)]
-pub(super) struct FoldedSummary {
-    pub(super) panes: usize,
-    pub(super) statuses: [usize; FOLDED_STATUSES.len()],
+pub(in crate::client::shell) struct FoldedSummary {
+    pub(in crate::client::shell) panes: usize,
+    pub(in crate::client::shell) statuses: [usize; FOLDED_STATUSES.len()],
 }
 
-pub(super) fn record_sidebar_tab_hit(hits: &mut ShellHitMap, rect: Rect, tab_id: &str) {
+pub(in crate::client::shell) fn record_sidebar_tab_hit(
+    hits: &mut ShellHitMap,
+    rect: Rect,
+    tab_id: &str,
+) {
     if let Some((group, id)) = hits.sidebar_tab_groups.last_mut() {
         if id == tab_id {
             *group = group.union(rect);
@@ -30,7 +56,12 @@ pub(super) fn record_sidebar_tab_hit(hits: &mut ShellHitMap, rect: Rect, tab_id:
     hits.sidebar_tab_groups.push((rect, tab_id.to_owned()));
 }
 
-pub(super) fn render_pane_highlight(buffer: &mut Buffer, rect: Rect, indent: u16, palette: &Palette) {
+pub(in crate::client::shell) fn render_pane_highlight(
+    buffer: &mut Buffer,
+    rect: Rect,
+    indent: u16,
+    palette: &Palette,
+) {
     if indent == 0 {
         return;
     }
@@ -101,6 +132,16 @@ pub(in crate::client::shell) fn space_rows<'a>(
     config: &ClientShellConfig,
     folded_spaces: &HashSet<String>,
 ) -> Vec<(WorkspaceEntry, Option<SpaceChild<'a>>)> {
+    space_rows_with_inbox(snapshot, workspaces, config, folded_spaces, None)
+}
+
+pub(in crate::client::shell) fn space_rows_with_inbox<'a>(
+    snapshot: &'a ClientShellSnapshot,
+    workspaces: Vec<WorkspaceEntry>,
+    config: &ClientShellConfig,
+    folded_spaces: &HashSet<String>,
+    inbox: Option<PaneInboxView<'_>>,
+) -> Vec<(WorkspaceEntry, Option<SpaceChild<'a>>)> {
     let mut children = HashMap::<&str, Vec<SpaceChild>>::new();
     if config.spaces.unified_tree {
         let show_other_panes = config.spaces.show_other_panes;
@@ -142,17 +183,80 @@ pub(in crate::client::shell) fn space_rows<'a>(
     }
     let mut rows = Vec::with_capacity(workspaces.len());
     for entry in workspaces {
+        let workspace_id = snapshot.workspaces[entry.index].workspace_id.as_str();
         rows.push((entry, None));
-        if let Some(children) =
-            children.remove(snapshot.workspaces[entry.index].workspace_id.as_str())
-        {
-            rows.extend(children.into_iter().map(|child| (entry, Some(child))));
+        if let Some(space_children) = children.remove(workspace_id) {
+            if let Some(inbox) = inbox.filter(|inbox| {
+                !inbox.pinned.is_empty() || !inbox.settled.is_empty()
+            }) {
+                let mut pinned = Vec::new();
+                let mut normal = Vec::new();
+                let mut settled = Vec::new();
+                for child in space_children {
+                    if child.pane_id().is_some_and(|id| inbox.pinned.contains(id)) {
+                        pinned.push(child);
+                    } else if child.pane_id().is_some_and(|id| inbox.settled.contains(id)) {
+                        settled.push(child);
+                    } else {
+                        normal.push(child);
+                    }
+                }
+                rows.extend(pinned.into_iter().map(|child| (entry, Some(child))));
+                rows.extend(normal.into_iter().map(|child| (entry, Some(child))));
+                if !settled.is_empty() {
+                    let expanded = inbox.expanded_settled.contains(workspace_id);
+                    rows.push((
+                        entry,
+                        Some(SpaceChild::SettledToggle {
+                            workspace_id,
+                            count: settled.len(),
+                            expanded,
+                        }),
+                    ));
+                    if expanded {
+                        rows.extend(settled.into_iter().map(|child| (entry, Some(child))));
+                    }
+                }
+            } else {
+                rows.extend(space_children.into_iter().map(|child| (entry, Some(child))));
+            }
         }
     }
     rows
 }
 
-pub(super) fn folded_summaries<'a>(
+pub(in crate::client::shell) fn render_pin_badge(
+    buffer: &mut Buffer,
+    rect: Rect,
+    palette: &Palette,
+) {
+    if rect.width >= 3 {
+        put_right_text(buffer, rect, rect.y, "★", Style::default().fg(palette.accent));
+    }
+}
+
+pub(in crate::client::shell) fn render_settled_toggle(
+    buffer: &mut Buffer,
+    rect: Rect,
+    indented: bool,
+    count: usize,
+    expanded: bool,
+    palette: &Palette,
+) {
+    let x = rect.x.saturating_add(if indented { 4 } else { 2 });
+    let marker = if expanded { "▾" } else { "▸" };
+    let text = format!("{marker} settled [{count}]");
+    put_segment(
+        buffer,
+        x,
+        rect.y,
+        rect.right(),
+        &text,
+        Style::default().fg(palette.overlay0),
+    );
+}
+
+pub(in crate::client::shell) fn folded_summaries<'a>(
     snapshot: &'a ClientShellSnapshot,
     folded_spaces: &HashSet<String>,
     config: &ClientShellConfig,
@@ -199,7 +303,7 @@ pub(super) fn folded_summaries<'a>(
     summaries
 }
 
-pub(super) fn ordinary_pane_label<'a>(
+pub(in crate::client::shell) fn ordinary_pane_label<'a>(
     pane: &'a crate::protocol::ClientShellPane,
     tab: &'a ClientShellTab,
 ) -> &'a str {
@@ -218,7 +322,7 @@ pub(super) fn ordinary_pane_label<'a>(
         .unwrap_or(&pane.pane_id)
 }
 
-pub(super) fn render_unified_heading(
+pub(in crate::client::shell) fn render_unified_heading(
     buffer: &mut Buffer,
     area: Rect,
     workspace: &ClientShellWorkspace,

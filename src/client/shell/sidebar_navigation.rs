@@ -58,11 +58,16 @@ impl ClientShellState {
         &self,
         snapshot: &'a ClientShellSnapshot,
     ) -> Vec<(WorkspaceEntry, Option<SpaceChild<'a>>)> {
-        sidebar::space_rows(
+        sidebar::space_rows_with_inbox(
             snapshot,
             self.navigation_workspace_entries(snapshot),
             &self.config,
             &self.folded_spaces,
+            Some(sidebar::PaneInboxView {
+                pinned: &self.pinned_panes,
+                settled: &self.settled_panes,
+                expanded_settled: &self.expanded_settled_spaces,
+            }),
         )
     }
 
@@ -140,7 +145,9 @@ impl ClientShellState {
             return;
         };
         let target = match child {
-            None => ClientEndpointFocusTarget::Workspace(workspace_id.clone()),
+            None | Some(SpaceChild::SettledToggle { .. }) => {
+                ClientEndpointFocusTarget::Workspace(workspace_id.clone())
+            }
             Some(SpaceChild::Agent(row, _)) => ClientEndpointFocusTarget::Pane(row.pane_id.clone()),
             Some(SpaceChild::Pane(pane, _)) => ClientEndpointFocusTarget::Pane(pane.pane_id.clone()),
             Some(SpaceChild::Tab(tab)) => ClientEndpointFocusTarget::Tab(tab.tab_id.clone()),

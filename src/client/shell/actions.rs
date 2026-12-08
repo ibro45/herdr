@@ -64,6 +64,40 @@ impl ClientShellState {
                     }
                     return;
                 }
+                if action == crate::input::KeybindAction::NextAttention {
+                    if let Some((endpoint_id, pane_id)) =
+                        super::aggregate_navigation::next_attention_target(
+                            &self.endpoints,
+                            &self.active_endpoint_id,
+                            self.snapshot.as_deref(),
+                        )
+                    {
+                        self.focus_or_activate(
+                            endpoint_id,
+                            ClientEndpointFocusTarget::Pane(pane_id),
+                            outcome,
+                        );
+                    }
+                    return;
+                }
+                if action == crate::input::KeybindAction::FoldIdleSpaces {
+                    if self.fold_idle_spaces() {
+                        outcome.repaint = true;
+                    }
+                    return;
+                }
+                if action == crate::input::KeybindAction::FoldAllSpaces {
+                    if self.fold_all_spaces() {
+                        outcome.repaint = true;
+                    }
+                    return;
+                }
+                if action == crate::input::KeybindAction::ExpandAllSpaces {
+                    if self.expand_all_spaces() {
+                        outcome.repaint = true;
+                    }
+                    return;
+                }
                 if action == crate::input::KeybindAction::Help {
                     self.overlay = Some(ClientShellOverlay::Help(ClientHelpOverlay {
                         query: TextEditor::default(),

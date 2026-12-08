@@ -369,6 +369,10 @@ pub struct Keybinds {
     pub previous_agent: ActionKeybinds,
     pub next_agent: ActionKeybinds,
     pub next_needs_input: ActionKeybinds,
+    pub next_attention: ActionKeybinds,
+    pub fold_idle_spaces: ActionKeybinds,
+    pub fold_all_spaces: ActionKeybinds,
+    pub expand_all_spaces: ActionKeybinds,
     pub focus_agent: Vec<IndexedKeybind>,
     pub new_tab: ActionKeybinds,
     pub rename_tab: ActionKeybinds,
@@ -553,6 +557,10 @@ impl Config {
             previous_agent: empty_action!(),
             next_agent: empty_action!(),
             next_needs_input: empty_action!(),
+            next_attention: empty_action!(),
+            fold_idle_spaces: empty_action!(),
+            fold_all_spaces: empty_action!(),
+            expand_all_spaces: empty_action!(),
             focus_agent: Vec::new(),
             new_tab: empty_action!(),
             rename_tab: empty_action!(),
@@ -687,6 +695,10 @@ impl Config {
             apply_action!(keybinds.previous_agent, previous_agent, source);
             apply_action!(keybinds.next_agent, next_agent, source);
             apply_action!(keybinds.next_needs_input, next_needs_input, source);
+            apply_action!(keybinds.next_attention, next_attention, source);
+            apply_action!(keybinds.fold_idle_spaces, fold_idle_spaces, source);
+            apply_action!(keybinds.fold_all_spaces, fold_all_spaces, source);
+            apply_action!(keybinds.expand_all_spaces, expand_all_spaces, source);
             apply_indexed!(
                 keybinds.focus_agent,
                 focus_agent,

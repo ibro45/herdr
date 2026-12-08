@@ -363,6 +363,13 @@ fn agent_row_for(
         .agent
         .as_deref()
         .and_then(crate::detect::parse_agent_label);
+    let elapsed_str = agent.state_changed_at_secs.map(|changed_at| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(changed_at);
+        format_elapsed_secs(now.saturating_sub(changed_at))
+    });
     let rows = crate::ui::sidebar_agent_rows(
         &config.agents,
         crate::ui::AgentTokenContext {
@@ -378,6 +385,7 @@ fn agent_row_for(
             terminal_title_stripped: agent.terminal_title_stripped.as_deref(),
             canonical_agent,
             branch: agent.branch.as_deref(),
+            state_elapsed: elapsed_str.as_deref(),
             tokens: &tokens,
         },
         state_text,
@@ -505,6 +513,26 @@ fn display_width(text: &str) -> usize {
     unicode_width::UnicodeWidthStr::width(text)
 }
 
+pub(super) fn format_elapsed_secs(elapsed_secs: u64) -> String {
+    if elapsed_secs < 60 {
+        "<1m".to_owned()
+    } else if elapsed_secs < 3600 {
+        format!("{}m", elapsed_secs / 60)
+    } else if elapsed_secs < 86_400 {
+        format!("{}h", elapsed_secs / 3600)
+    } else {
+        format!("{}d", elapsed_secs / 86_400)
+    }
+}
+
+pub(super) fn config_uses_elapsed_token(config: &crate::config::AgentsSidebarConfig) -> bool {
+    std::iter::once(&config.rows)
+        .chain(config.rows_by_agent.values())
+        .flatten()
+        .flatten()
+        .any(|token| matches!(token.parts().0, crate::config::AgentSidebarToken::StateElapsed))
+}
+
 fn sidebar_status_text(status: crate::api::schema::AgentStatus) -> &'static str {
     use crate::api::schema::AgentStatus;
     match status {
@@ -545,6 +573,7 @@ mod tests {
             branch: branch.map(str::to_owned),
             agent_status: crate::api::schema::AgentStatus::Idle,
             state_change_seq: 0,
+            state_changed_at_secs: None,
             state_labels: Vec::new(),
             tokens: Vec::new(),
             focused: false,

@@ -81,6 +81,8 @@ impl ClientContextMenuOverlay {
                 source_pane_id,
                 has_manual_label,
                 unread_completion,
+                pinned,
+                settled,
                 right_click_passthrough,
                 ..
             } => {
@@ -91,6 +93,14 @@ impl ClientContextMenuOverlay {
                 if unread_completion.is_some() {
                     items.push(item("Mark unread", Action::MarkUnread));
                 }
+                items.push(item(
+                    if *pinned { "Unpin pane" } else { "Pin pane" },
+                    Action::PinPane,
+                ));
+                items.push(item(
+                    if *settled { "Unsettle" } else { "Settle" },
+                    Action::SettlePane,
+                ));
                 if source_pane_id.is_some() {
                     items.push(item("Swap with focused pane", Action::SwapWithFocusedPane));
                 }
@@ -282,6 +292,8 @@ impl ClientShellState {
         let unread_completion = self
             .navigation_target(&self.active_endpoint_id, &pane.workspace_id)
             .zip(self.seen_pane_completion(&pane_id));
+        let pinned = self.pinned_panes.contains(&pane_id);
+        let settled = self.settled_panes.contains(&pane_id);
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Pane {
                 pane_id,
@@ -289,6 +301,8 @@ impl ClientShellState {
                 source_pane_id,
                 has_manual_label: pane.label.is_some(),
                 unread_completion,
+                pinned,
+                settled,
                 right_click_passthrough: pane.right_click_passthrough,
             },
             from_sidebar_cursor: false,
@@ -359,6 +373,16 @@ impl ClientShellState {
                 }) {
                     self.mark_pane_unread(&pane_id, sequence);
                 }
+            }
+            ClientContextMenuTarget::Pane { pane_id, .. }
+                if action == ClientContextMenuAction::PinPane =>
+            {
+                self.toggle_pane_pinned(pane_id);
+            }
+            ClientContextMenuTarget::Pane { pane_id, .. }
+                if action == ClientContextMenuAction::SettlePane =>
+            {
+                self.toggle_pane_settled(pane_id);
             }
             ClientContextMenuTarget::Pane {
                 pane_id,

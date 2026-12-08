@@ -45,6 +45,15 @@ impl ClientShellState {
             .cloned()
             .collect::<Vec<_>>();
         space_folds.sort_by(|left, right| left.endpoint.cmp(&right.endpoint));
+        let mut pane_inbox = self
+            .pane_inbox
+            .values()
+            .filter(|saved| {
+                !saved.pinned_pane_ids.is_empty() || !saved.settled_pane_ids.is_empty()
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        pane_inbox.sort_by(|left, right| left.endpoint.cmp(&right.endpoint));
         let mut collapsed_groups = self.collapsed_groups.iter().cloned().collect::<Vec<_>>();
         collapsed_groups.sort();
         let mut remote_collapsed_groups = self
@@ -77,6 +86,7 @@ impl ClientShellState {
             collapsed_groups,
             remote_collapsed_groups,
             space_folds,
+            pane_inbox,
         };
         if let Err(error) = preferences::store(&path, preferences) {
             self.set_endpoint_error(error);

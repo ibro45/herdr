@@ -1,9 +1,10 @@
 use super::unified_sidebar::{
     folded_summaries, ordinary_pane_label, record_sidebar_tab_hit, render_pane_highlight,
-    render_sidebar_cursor, render_unified_heading, FoldedSummary,
+    render_pin_badge, render_settled_toggle, render_sidebar_cursor, render_unified_heading,
+    FoldedSummary,
 };
 pub(in crate::client::shell) use super::unified_sidebar::{
-    space_rows, workspace_has_children, SpaceChild,
+    space_rows, space_rows_with_inbox, workspace_has_children, PaneInboxView, SpaceChild,
 };
 use super::*;
 use ratatui::{
@@ -11,7 +12,9 @@ use ratatui::{
     widgets::{Paragraph, Widget},
 };
 
-pub(super) fn workspace_selection_background(palette: &Palette) -> ratatui::style::Color {
+pub(in crate::client::shell) fn workspace_selection_background(
+    palette: &Palette,
+) -> ratatui::style::Color {
     if palette.selection_bg == ratatui::style::Color::Reset {
         palette.active_row_bg
     } else {
@@ -276,11 +279,16 @@ pub(crate) fn render_sidebar(
             .add_modifier(Modifier::BOLD),
     );
 
-    let entries = space_rows(
+    let entries = space_rows_with_inbox(
         snapshot,
         workspace_entries(snapshot, state.collapsed_groups),
         config,
         state.folded_spaces,
+        Some(PaneInboxView {
+            pinned: state.pinned_panes,
+            settled: state.settled_panes,
+            expanded_settled: state.expanded_settled_spaces,
+        }),
     );
     let header_rows = if config.spaces.unified_tree && !config.agent_header_rows.is_empty() {
         let max_rows = workspace_area
@@ -324,7 +332,11 @@ pub(crate) fn render_sidebar(
                 Some(SpaceChild::Agent(row, _)) => {
                     return row.rows.len().clamp(1, u16::MAX as usize) as u16
                 }
-                Some(SpaceChild::Pane(..) | SpaceChild::Tab(_)) => return 1,
+                Some(
+                    SpaceChild::Pane(..)
+                    | SpaceChild::Tab(_)
+                    | SpaceChild::SettledToggle { .. },
+                ) => return 1,
                 None if config.spaces.unified_tree => return 1,
                 None => {}
             }
@@ -397,7 +409,7 @@ pub(crate) fn render_sidebar(
                         }
                         Some(SpaceChild::Pane(pane, _)) => pane.focused,
                         Some(SpaceChild::Tab(tab)) => tab.focused,
-                        None => false,
+                        Some(SpaceChild::SettledToggle { .. }) | None => false,
                     })
                     .or_else(|| {
                         entries.iter().position(|(entry, child)| {
@@ -443,7 +455,7 @@ pub(crate) fn render_sidebar(
                     Some(SpaceChild::Tab(tab)) => {
                         snapshot.focused_tab_id.as_deref() == Some(tab.tab_id.as_str())
                     }
-                    None => false,
+                    Some(SpaceChild::SettledToggle { .. }) | None => false,
                 }
         });
     let mut y = body.y;
@@ -466,6 +478,9 @@ pub(crate) fn render_sidebar(
                 render_pane_highlight(buffer, rect, indent, palette);
             }
             super::super::agent_sidebar::render_agent_row(buffer, nested, row, config);
+            if state.pinned_panes.contains(&row.pane_id) {
+                render_pin_badge(buffer, rect, palette);
+            }
             if cursor {
                 render_sidebar_cursor(buffer, rect, row.focused, palette);
             }
@@ -476,15 +491,28 @@ pub(crate) fn render_sidebar(
                 .saturating_add(gaps[entry_position]);
             continue;
         }
+        if let Some(SpaceChild::SettledToggle {
+            workspace_id,
+            count,
+            expanded,
+        }) = tab
+        {
+            let rect = Rect::new(body.x, y, content_width, 1);
+            render_settled_toggle(buffer, rect, entry.indented, *count, *expanded, palette);
+            hits.settled_toggles.push((rect, (*workspace_id).to_owned()));
+            y = y.saturating_add(1).saturating_add(gaps[entry_position]);
+            continue;
+        }
         if let Some(child) = tab {
             let rect = Rect::new(body.x, y, content_width, 1);
-            let (label, focused) = match child {
+            let (label, focused, pinned) = match child {
                 SpaceChild::Pane(pane, tab) => {
                     hits.agents.push((rect, pane.pane_id.clone()));
                     record_sidebar_tab_hit(hits, rect, &pane.tab_id);
                     (
                         ordinary_pane_label(pane, tab),
                         snapshot.focused_tab_id.as_deref() == Some(&pane.tab_id),
+                        state.pinned_panes.contains(&pane.pane_id),
                     )
                 }
                 SpaceChild::Tab(tab) => {
@@ -493,9 +521,12 @@ pub(crate) fn render_sidebar(
                     (
                         tab.label.as_str(),
                         snapshot.focused_tab_id.as_deref() == Some(&tab.tab_id),
+                        false,
                     )
                 }
-                SpaceChild::Agent(..) => unreachable!("agent rows render above"),
+                SpaceChild::Agent(..) | SpaceChild::SettledToggle { .. } => {
+                    unreachable!("agent and settled rows render above")
+                }
             };
             let viewed = focused && snapshot.workspaces[entry.index].focused;
             if viewed {
@@ -510,6 +541,9 @@ pub(crate) fn render_sidebar(
             });
             put_segment(buffer, x - 2, y, rect.right(), "·", style);
             put_segment(buffer, x, y, rect.right(), label, style);
+            if pinned {
+                render_pin_badge(buffer, rect, palette);
+            }
             if cursor {
                 render_sidebar_cursor(buffer, rect, viewed, palette);
             }

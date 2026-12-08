@@ -608,6 +608,7 @@ fn unified_rows_keep_pane_order_across_detection() {
         branch: None,
         agent_status: AgentStatus::Working,
         state_change_seq: 1,
+        state_changed_at_secs: None,
         state_labels: Vec::new(),
         tokens: Vec::new(),
         focused: false,
@@ -922,6 +923,7 @@ fn ordinary_sidebar_rows_prefer_pane_then_tab_label_and_empty_folded_heading_doe
         branch: None,
         agent_status: AgentStatus::Blocked,
         state_change_seq: 1,
+        state_changed_at_secs: None,
         state_labels: Vec::new(),
         tokens: Vec::new(),
         focused: true,
@@ -953,4 +955,161 @@ fn unified_sidebar_renders_client_agent_header_rows_above_space_body() {
     assert!(rows[3].contains("Codex 18%"), "{}", rows[3]);
     assert!(state.hits.workspace_body.y >= 5);
     assert_eq!(state.hits.workspaces[0].rect.y, state.hits.workspace_body.y);
+}
+
+#[test]
+fn unified_sidebar_pin_settle_auto_unsettle_and_fold_idle_spaces() {
+    let mut config = Config::default();
+    config.ui.sidebar.spaces.unified_tree = true;
+    config.ui.sidebar.spaces.show_other_panes = true;
+    config.keys.fold_idle_spaces = crate::config::BindingConfig::One("prefix+f".into());
+    config.keys.next_attention = crate::config::BindingConfig::One("prefix+a".into());
+    let mut data = snapshot();
+    let mut ws2 = data.workspaces[0].clone();
+    ws2.workspace_id = "ws_2".into();
+    ws2.active_tab_id = "tab_2".into();
+    ws2.number = 2;
+    ws2.label = "Idle Space".into();
+    ws2.focused = false;
+    data.workspaces.push(ws2);
+    let mut tab2 = data.tabs[0].clone();
+    tab2.tab_id = "tab_2".into();
+    tab2.workspace_id = "ws_2".into();
+    tab2.focused = false;
+    data.tabs.push(tab2);
+    let mut pane2 = data.panes[0].clone();
+    pane2.pane_id = "pane_2".into();
+    pane2.tab_id = "tab_1".into();
+    pane2.focused = false;
+    data.panes.push(pane2);
+    let mut pane3 = data.panes[0].clone();
+    pane3.pane_id = "pane_3".into();
+    pane3.workspace_id = "ws_2".into();
+    pane3.tab_id = "tab_2".into();
+    pane3.focused = false;
+    data.panes.push(pane3);
+    data.agents.push(ClientShellAgent {
+        pane_id: "pane_2".into(),
+        workspace_id: "ws_1".into(),
+        tab_id: "tab_1".into(),
+        name: None,
+        display_agent: Some("claude".into()),
+        agent: Some("claude".into()),
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: Some("Worker".into()),
+        branch: None,
+        agent_status: AgentStatus::Idle,
+        state_change_seq: 1,
+        state_changed_at_secs: Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                .saturating_sub(240),
+        ),
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: false,
+    });
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(data.clone()));
+    state.set_pane_surface(surface());
+
+    // Pin pane_2 -> moves ahead of pane_1 with ★ badge.
+    state.toggle_pane_pinned("pane_2".into());
+    let frame = state.compose(106, 24).unwrap();
+    let rows = frame_rows(&frame);
+    let p2_y = state.hits.agents.iter().find(|(_, id)| id == "pane_2").unwrap().0.y;
+    let p1_y = state.hits.agents.iter().find(|(_, id)| id == "pane_1").unwrap().0.y;
+    assert!(p2_y < p1_y, "pinned pane should appear before unpinned pane");
+    assert!(rows[usize::from(p2_y)].contains('★'), "{}", rows[usize::from(p2_y)]);
+
+    // Settle pane_2 -> collapses into `▸ settled [1]` tray; click expands it.
+    state.toggle_pane_settled("pane_2".into());
+    let frame = state.compose(106, 24).unwrap();
+    assert!(!state.hits.agents.iter().any(|(_, id)| id == "pane_2"));
+    assert_eq!(state.hits.settled_toggles.len(), 1);
+    let toggle = state.hits.settled_toggles[0].0;
+    assert!(frame_rows(&frame)[usize::from(toggle.y)].contains("▸ settled [1]"));
+
+    // Auto-unsettle when pane_2 becomes Working/Blocked!
+    data.revision += 1;
+    data.agents[0].agent_status = AgentStatus::Working;
+    data.agents[0].state_change_seq = 2;
+    state.set_snapshot(Box::new(data.clone()));
+    assert!(!state.settled_panes.contains("pane_2"));
+
+    // Fold idle spaces folds ws_2 (idle, unfocused) while keeping ws_1 expanded.
+    let outcome = state.handle_input_bytes(b"\x02f");
+    assert!(outcome.repaint);
+    assert!(state.folded_spaces.contains("ws_2"));
+    assert!(!state.folded_spaces.contains("ws_1"));
+
+    // NextAttention jumps to unread Done agent when no Blocked agent exists.
+    data.revision += 1;
+    data.agents[0].agent_status = AgentStatus::Idle;
+    data.agents[0].state_change_seq = 3;
+    state.set_snapshot(Box::new(data));
+    let attn = state.handle_input_bytes(b"\x02a");
+    assert!(matches!(
+        &attn.actions[..],
+        [ClientShellAction::Endpoint { request, .. }]
+        if matches!(&request.method, crate::api::schema::Method::PaneFocus(target) if target.pane_id == "pane_2")
+    ));
+}
+
+#[test]
+fn multi_endpoint_unified_sidebar_renders_and_clicks_remote_panes() {
+    use crate::client::endpoint::{ProfileId, SavedSshEndpoint};
+
+    let mut config = Config::default();
+    config.ui.sidebar.spaces.unified_tree = true;
+    config.ui.sidebar.spaces.show_other_panes = true;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let profile = SavedSshEndpoint {
+        id: ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+        label: "Build".into(),
+        target: "dev@build".into(),
+        session: "agents".into(),
+        enabled: true,
+    };
+    let remote_id = ClientEndpointId::Ssh(profile.id.clone());
+    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_status(&ClientEndpointId::Local, ClientEndpointStatus::Online);
+    state.set_endpoint_status(&remote_id, ClientEndpointStatus::Online);
+    state.set_endpoint_snapshot(&ClientEndpointId::Local, Box::new(snapshot()));
+    let mut remote = snapshot();
+    remote.boot_id = "remote-boot".into();
+    remote.workspaces[0].label = "RemoteRepo".into();
+    remote.panes[0].label = Some("remote-shell".into());
+    state.set_endpoint_snapshot(&remote_id, Box::new(remote));
+    state.set_pane_surface(surface());
+
+    let frame = state.compose(106, 24).unwrap();
+    assert!(state.hits.sidebar_section_divider.is_empty());
+    assert!(state.hits.agent_body.is_empty());
+    let rows = frame_rows(&frame);
+    assert!(rows.iter().any(|row| row.contains("RemoteRepo")));
+    assert!(rows.iter().any(|row| row.contains("remote-shell")));
+    let remote_hit = state
+        .hits
+        .endpoint_agents
+        .iter()
+        .find(|(_, endpoint, pane)| *endpoint == remote_id && pane == "pane_1")
+        .expect("remote pane hit in unified multi-endpoint sidebar")
+        .0;
+    let click = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: remote_hit.x + 2,
+        row: remote_hit.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    assert!(matches!(
+        &click.actions[..],
+        [ClientShellAction::ActivateEndpoint {
+            endpoint_id,
+            target: Some(ClientEndpointFocusTarget::Pane(pane_id)),
+        }] if *endpoint_id == remote_id && pane_id == "pane_1"
+    ));
 }

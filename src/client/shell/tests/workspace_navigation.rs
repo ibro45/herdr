@@ -1433,6 +1433,7 @@ fn next_needs_input_jumps_across_online_remote_endpoints() {
         branch: None,
         agent_status: AgentStatus::Blocked,
         state_change_seq: 1,
+        state_changed_at_secs: None,
         state_labels: Vec::new(),
         tokens: Vec::new(),
         focused: false,

@@ -158,6 +158,16 @@ pub(crate) fn keybind_help_groups(
                     binding_label(&keybinds.next_needs_input),
                     "next needs input",
                 ),
+                entry(binding_label(&keybinds.next_attention), "next attention"),
+                entry(
+                    binding_label(&keybinds.fold_idle_spaces),
+                    "fold idle spaces",
+                ),
+                entry(binding_label(&keybinds.fold_all_spaces), "fold all spaces"),
+                entry(
+                    binding_label(&keybinds.expand_all_spaces),
+                    "expand all spaces",
+                ),
                 entry(indexed_label(&keybinds.focus_agent), "focus agent 1-9"),
                 entry(binding_label(&keybinds.new_tab), "new tab"),
                 entry(binding_label(&keybinds.rename_tab), "rename tab"),

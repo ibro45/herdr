@@ -117,6 +117,8 @@ pub enum AgentSidebarToken {
     TerminalTitleStripped,
     /// Branch of the pane's foreground checkout, resolved by the endpoint.
     Branch,
+    /// Compact elapsed duration since the agent's last state transition (e.g., `4m`).
+    StateElapsed,
     Custom(String),
     Styled {
         token: Box<AgentSidebarToken>,
@@ -282,6 +284,7 @@ fn agent_token_name(token: &AgentSidebarToken) -> String {
         AgentSidebarToken::TerminalTitle => "terminal_title".into(),
         AgentSidebarToken::TerminalTitleStripped => "terminal_title_stripped".into(),
         AgentSidebarToken::Branch => "branch".into(),
+        AgentSidebarToken::StateElapsed => "state_elapsed".into(),
         AgentSidebarToken::Custom(name) => format!("${name}"),
         AgentSidebarToken::Styled { token, .. } => agent_token_name(token),
     }
@@ -342,6 +345,7 @@ impl<'de> Deserialize<'de> for AgentSidebarToken {
                 ("terminal_title", Self::TerminalTitle),
                 ("terminal_title_stripped", Self::TerminalTitleStripped),
                 ("branch", Self::Branch),
+                ("state_elapsed", Self::StateElapsed),
             ],
         )
         .map_err(serde::de::Error::custom)?;

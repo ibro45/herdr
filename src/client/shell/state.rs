@@ -89,6 +89,7 @@ pub(super) struct ShellHitMap {
     pub(super) workspaces: Vec<WorkspaceHit>,
     pub(super) sidebar_tab_groups: Vec<(Rect, String)>,
     pub(super) space_tabs: Vec<(Rect, String)>,
+    pub(super) settled_toggles: Vec<(Rect, String)>,
     pub(super) unified_spaces: bool,
     pub(super) workspace_body: Rect,
     pub(super) workspace_scrollbar: Rect,
@@ -100,6 +101,7 @@ pub(super) struct ShellHitMap {
     pub(super) pane_splits: Vec<PaneSplitHit>,
     pub(super) agents: Vec<(Rect, String)>,
     pub(super) endpoint_agents: Vec<(Rect, ClientEndpointId, String)>,
+    pub(super) endpoint_space_tabs: Vec<(Rect, ClientEndpointId, String)>,
     pub(super) agent_body: Rect,
     pub(super) agent_scrollbar: Rect,
     pub(super) agent_scroll_metrics: Option<crate::pane::ScrollMetrics>,
@@ -541,6 +543,8 @@ pub(super) enum ClientContextMenuAction {
     RenamePane,
     ClearPaneName,
     MarkUnread,
+    PinPane,
+    SettlePane,
     SwapWithFocusedPane,
     SplitRight,
     SplitDown,
@@ -576,6 +580,8 @@ pub(super) enum ClientContextMenuTarget {
         source_pane_id: Option<String>,
         has_manual_label: bool,
         unread_completion: Option<(WorkspaceNavigationTarget, u64)>,
+        pinned: bool,
+        settled: bool,
         right_click_passthrough: bool,
     },
 }
@@ -916,6 +922,11 @@ pub(crate) struct ClientShellState {
     pub(super) folded_spaces: HashSet<String>,
     /// Persisted Space folds keyed by endpoint storage key, including inactive endpoints.
     pub(super) space_folds: HashMap<String, preferences::ClientSpaceFolds>,
+    pub(super) pinned_panes: HashSet<String>,
+    pub(super) settled_panes: HashSet<String>,
+    pub(super) expanded_settled_spaces: HashSet<String>,
+    pub(super) pane_inbox: HashMap<String, preferences::ClientPaneInbox>,
+    pub(super) last_elapsed_repaint: Option<std::time::Instant>,
     pub(super) collapsed_groups: HashSet<String>,
     pub(super) remote_collapsed_groups: HashMap<ClientEndpointId, HashSet<String>>,
     pub(super) workspace_scroll: usize,
@@ -1072,6 +1083,11 @@ impl ClientShellState {
             .into_iter()
             .map(|saved| (saved.endpoint.clone(), saved))
             .collect();
+        let pane_inbox = preferences
+            .pane_inbox
+            .into_iter()
+            .map(|saved| (saved.endpoint.clone(), saved))
+            .collect();
         Self {
             machine_diagnostics: Default::default(),
             config,
@@ -1100,6 +1116,11 @@ impl ClientShellState {
             tab_press: None,
             folded_spaces: HashSet::new(),
             space_folds,
+            pinned_panes: HashSet::new(),
+            settled_panes: HashSet::new(),
+            expanded_settled_spaces: HashSet::new(),
+            pane_inbox,
+            last_elapsed_repaint: None,
             collapsed_groups: preferences.collapsed_groups.into_iter().collect(),
             remote_collapsed_groups,
             workspace_scroll: 0,
@@ -1225,6 +1246,135 @@ impl ClientShellState {
         if self.record_active_space_folds() {
             self.store_chrome_preferences();
         }
+    }
+
+    pub(super) fn fold_idle_spaces(&mut self) -> bool {
+        use crate::api::schema::AgentStatus;
+
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return false;
+        };
+        let mut next = HashSet::new();
+        for workspace in &snapshot.workspaces {
+            let has_attention_or_working = snapshot.agents.iter().any(|agent| {
+                agent.workspace_id == workspace.workspace_id
+                    && matches!(
+                        agent.agent_status,
+                        AgentStatus::Blocked | AgentStatus::Working | AgentStatus::Done
+                    )
+            });
+            let foldable =
+                sidebar::workspace_has_children(snapshot, &workspace.workspace_id, &self.config);
+            if !workspace.focused && !has_attention_or_working && foldable {
+                next.insert(workspace.workspace_id.clone());
+            }
+        }
+        if self.folded_spaces == next {
+            return false;
+        }
+        self.folded_spaces = next;
+        if self.record_active_space_folds() {
+            self.store_chrome_preferences();
+        }
+        true
+    }
+
+    pub(super) fn fold_all_spaces(&mut self) -> bool {
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return false;
+        };
+        let next: HashSet<String> = snapshot
+            .workspaces
+            .iter()
+            .filter(|workspace| {
+                sidebar::workspace_has_children(snapshot, &workspace.workspace_id, &self.config)
+            })
+            .map(|workspace| workspace.workspace_id.clone())
+            .collect();
+        if self.folded_spaces == next {
+            return false;
+        }
+        self.folded_spaces = next;
+        if self.record_active_space_folds() {
+            self.store_chrome_preferences();
+        }
+        true
+    }
+
+    pub(super) fn expand_all_spaces(&mut self) -> bool {
+        if self.folded_spaces.is_empty() {
+            return false;
+        }
+        self.folded_spaces.clear();
+        if self.record_active_space_folds() {
+            self.store_chrome_preferences();
+        }
+        true
+    }
+
+    pub(super) fn toggle_pane_pinned(&mut self, pane_id: String) {
+        if !self.pinned_panes.remove(&pane_id) {
+            self.settled_panes.remove(&pane_id);
+            self.pinned_panes.insert(pane_id);
+        }
+        if self.record_active_pane_inbox() {
+            self.store_chrome_preferences();
+        }
+    }
+
+    pub(super) fn toggle_pane_settled(&mut self, pane_id: String) {
+        if !self.settled_panes.remove(&pane_id) {
+            self.pinned_panes.remove(&pane_id);
+            self.settled_panes.insert(pane_id);
+        }
+        if self.record_active_pane_inbox() {
+            self.store_chrome_preferences();
+        }
+    }
+
+    pub(super) fn toggle_settled_tray(&mut self, workspace_id: String) {
+        if !self.expanded_settled_spaces.remove(&workspace_id) {
+            self.expanded_settled_spaces.insert(workspace_id);
+        }
+    }
+
+    pub(super) fn record_active_pane_inbox(&mut self) -> bool {
+        let Some(boot_id) = self.snapshot.as_deref().map(|snapshot| &snapshot.boot_id) else {
+            return false;
+        };
+        let key = self.active_endpoint_id.storage_key();
+        if self.pinned_panes.is_empty() && self.settled_panes.is_empty() {
+            return self.pane_inbox.remove(&key).is_some();
+        }
+        let mut pinned_pane_ids: Vec<String> = self.pinned_panes.iter().cloned().collect();
+        pinned_pane_ids.sort();
+        let mut settled_pane_ids: Vec<String> = self.settled_panes.iter().cloned().collect();
+        settled_pane_ids.sort();
+        let record = preferences::ClientPaneInbox {
+            endpoint: key.clone(),
+            boot_id: boot_id.clone(),
+            pinned_pane_ids,
+            settled_pane_ids,
+        };
+        if self.pane_inbox.get(&key) == Some(&record) {
+            return false;
+        }
+        self.pane_inbox.insert(key, record);
+        true
+    }
+
+    pub(crate) fn tick_elapsed_repaint(&mut self, now: std::time::Instant) -> bool {
+        if !agent_sidebar::config_uses_elapsed_token(&self.config.agents) {
+            self.last_elapsed_repaint = None;
+            return false;
+        }
+        let due = self
+            .last_elapsed_repaint
+            .is_none_or(|last| now.saturating_duration_since(last) >= std::time::Duration::from_secs(30));
+        if due {
+            self.last_elapsed_repaint = Some(now);
+        }
+        due
     }
 
     /// Mirrors the active endpoint's folds into the persisted record for the current
@@ -1363,6 +1513,9 @@ impl ClientShellState {
         self.navigate_workspace_id = None;
         self.sidebar_cursor = None;
         self.folded_spaces.clear();
+        self.pinned_panes.clear();
+        self.settled_panes.clear();
+        self.expanded_settled_spaces.clear();
         self.pending_workspace_highlight = None;
         self.overlay = self
             .config
@@ -1420,10 +1573,14 @@ impl ClientShellState {
                 .as_ref()
                 .is_none_or(|current| current.boot_id != snapshot.boot_id);
         let mut space_folds_changed = false;
+        let mut pane_inbox_changed = false;
         if fold_identity_changed {
             // Workspace IDs may be reused by a new boot, so a record from another boot
             // is discarded rather than matched.
             self.folded_spaces.clear();
+            self.pinned_panes.clear();
+            self.settled_panes.clear();
+            self.expanded_settled_spaces.clear();
             let key = self.active_endpoint_id.storage_key();
             if let Some(saved) = self.space_folds.get(&key) {
                 if saved.boot_id == snapshot.boot_id {
@@ -1432,6 +1589,17 @@ impl ClientShellState {
                 } else {
                     self.space_folds.remove(&key);
                     space_folds_changed = true;
+                }
+            }
+            if let Some(saved) = self.pane_inbox.get(&key) {
+                if saved.boot_id == snapshot.boot_id {
+                    self.pinned_panes
+                        .extend(saved.pinned_pane_ids.iter().cloned());
+                    self.settled_panes
+                        .extend(saved.settled_pane_ids.iter().cloned());
+                } else {
+                    self.pane_inbox.remove(&key);
+                    pane_inbox_changed = true;
                 }
             }
         }
@@ -1444,6 +1612,27 @@ impl ClientShellState {
                     .any(|space| &space.workspace_id == id)
             });
             space_folds_changed |= self.folded_spaces.len() != before;
+        }
+        if !self.pinned_panes.is_empty() {
+            let before = self.pinned_panes.len();
+            self.pinned_panes
+                .retain(|id| snapshot.panes.iter().any(|pane| &pane.pane_id == id));
+            pane_inbox_changed |= self.pinned_panes.len() != before;
+        }
+        if !self.settled_panes.is_empty() {
+            use crate::api::schema::AgentStatus;
+            let before = self.settled_panes.len();
+            self.settled_panes.retain(|id| {
+                snapshot.panes.iter().any(|pane| &pane.pane_id == id)
+                    && !snapshot.agents.iter().any(|agent| {
+                        &agent.pane_id == id
+                            && matches!(
+                                agent.agent_status,
+                                AgentStatus::Blocked | AgentStatus::Working | AgentStatus::Done
+                            )
+                    })
+            });
+            pane_inbox_changed |= self.settled_panes.len() != before;
         }
         // Screen revisions restart per connection. Keep the displayed surface for selection
         // content comparisons, but retire speculative frames from the old connection.
@@ -1729,9 +1918,14 @@ impl ClientShellState {
             }
         }
         self.snapshot = Some(snapshot);
-        // Write only for an invalidated boot record or a pruned workspace.
-        if space_folds_changed {
-            self.record_active_space_folds();
+        // Write only for an invalidated boot record or a pruned workspace/pane.
+        if space_folds_changed || pane_inbox_changed {
+            if space_folds_changed {
+                self.record_active_space_folds();
+            }
+            if pane_inbox_changed {
+                self.record_active_pane_inbox();
+            }
             self.store_chrome_preferences();
         }
         self.reconcile_pending_workspace_highlight();

@@ -30,6 +30,20 @@ pub(super) struct ClientChromePreferences {
     pub(super) remote_collapsed_groups: Vec<ClientRemoteCollapsedGroups>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) space_folds: Vec<ClientSpaceFolds>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) pane_inbox: Vec<ClientPaneInbox>,
+}
+
+/// Pinned and settled pane IDs for one endpoint boot.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct ClientPaneInbox {
+    /// `ClientEndpointId::storage_key()` of the owning endpoint.
+    pub(super) endpoint: String,
+    pub(super) boot_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) pinned_pane_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) settled_pane_ids: Vec<String>,
 }
 
 /// Folded Space headings for one endpoint. Workspace IDs can be reused after an

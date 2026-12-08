@@ -107,6 +107,8 @@ impl ClientShellState {
             .collect();
         self.space_folds
             .retain(|key, _| valid_fold_keys.contains(key));
+        self.pane_inbox
+            .retain(|key, _| valid_fold_keys.contains(key));
         self.endpoints = next;
         self.reconcile_sidebar_cursor();
     }

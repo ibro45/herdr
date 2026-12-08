@@ -162,6 +162,10 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # previous_agent = ""     # optional, unset by default
 # next_agent = ""         # optional, unset by default
 # next_needs_input = ""   # optional, unset by default; jump to next blocked agent
+# next_attention = ""     # optional, unset by default; jump to next blocked or unread done agent
+# fold_idle_spaces = ""   # optional, unset by default; fold idle spaces in unified sidebar
+# fold_all_spaces = ""    # optional, unset by default; fold all spaces in unified sidebar
+# expand_all_spaces = ""  # optional, unset by default; expand all spaces in unified sidebar
 # focus_agent = ""        # optional indexed binding, e.g. "prefix+alt+1..9"
 # remote_image_paste = "ctrl+v" # only active in herdr --remote; empty disables raw-key image paste
 # new_tab = "prefix+c"
@@ -345,8 +349,8 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Accepts: hex (#89b4fa), named colors (cyan, blue, magenta), or rgb(r,g,b)
 # accent = "cyan"
 
-# Expanded agent rows. Built-ins are state_icon, state_text, machine, workspace, tab,
-# pane, agent, branch, terminal_title, and terminal_title_stripped.
+# Expanded agent rows. Built-ins are state_icon, state_text, state_elapsed, machine, workspace,
+# tab, pane, agent, branch, terminal_title, and terminal_title_stripped.
 # Custom values reported through pane metadata use a $name token.
 # A token occurrence may be styled with { token = "workspace", fg = "#89b4fa", bold = true, dim = false }.
 # Omitted style fields preserve the contextual default.

@@ -2464,6 +2464,17 @@ impl ClientShellState {
                     return;
                 }
                 if self.hits.unified_spaces {
+                    if let Some(workspace_id) = self
+                        .hits
+                        .settled_toggles
+                        .iter()
+                        .find(|(rect, _)| super::contains(*rect, point))
+                        .map(|(_, workspace_id)| workspace_id.clone())
+                    {
+                        self.toggle_settled_tray(workspace_id);
+                        outcome.repaint = true;
+                        return;
+                    }
                     if let Some(target) = self.sidebar_child_target_at(point) {
                         let tab = self
                             .config

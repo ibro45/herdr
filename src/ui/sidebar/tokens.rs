@@ -13,6 +13,7 @@ pub(crate) struct ResolvedToken {
 pub(crate) enum ResolvedTokenKind {
     StateIcon,
     StateText(String),
+    StateElapsed(String),
     Machine(String),
     Workspace(String),
     Tab(String),
@@ -28,6 +29,7 @@ impl ResolvedTokenKind {
     fn text_value(&self) -> Option<&str> {
         match self {
             Self::StateText(value)
+            | Self::StateElapsed(value)
             | Self::Machine(value)
             | Self::Workspace(value)
             | Self::Tab(value)
@@ -63,6 +65,8 @@ pub(crate) struct AgentTokenContext<'a> {
     pub(crate) canonical_agent: Option<crate::detect::Agent>,
     /// Pane checkout branch; `None` when unknown, including older endpoints.
     pub(crate) branch: Option<&'a str>,
+    /// Compact elapsed duration since last state transition; `None` when unknown.
+    pub(crate) state_elapsed: Option<&'a str>,
     pub(crate) tokens: &'a std::collections::HashMap<String, String>,
 }
 
@@ -112,6 +116,10 @@ pub(crate) fn agent_rows(
                             .terminal_title_stripped
                             .map(|value| ResolvedTokenKind::TerminalTitle(value.to_string())),
                         AgentSidebarToken::Branch => pane_branch(),
+                        AgentSidebarToken::StateElapsed => context
+                            .state_elapsed
+                            .filter(|elapsed| !elapsed.is_empty())
+                            .map(|elapsed| ResolvedTokenKind::StateElapsed(elapsed.to_owned())),
                         AgentSidebarToken::Custom(name) => context
                             .tokens
                             .get(name)
@@ -236,6 +244,7 @@ mod tests {
             terminal_title_stripped: entry.terminal_title_stripped.as_deref(),
             canonical_agent: entry.canonical_agent,
             branch: entry.tokens.get("branch").map(String::as_str),
+            state_elapsed: None,
             tokens: &entry.tokens,
         }
     }

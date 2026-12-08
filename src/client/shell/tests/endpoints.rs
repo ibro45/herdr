@@ -35,6 +35,7 @@ fn agent(
         branch: None,
         agent_status: status,
         state_change_seq,
+        state_changed_at_secs: None,
         state_labels: Vec::new(),
         tokens: Vec::new(),
         focused: true,

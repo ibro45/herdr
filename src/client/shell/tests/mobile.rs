@@ -201,6 +201,7 @@ fn mobile_header_and_switcher_render_released_sections_and_stable_targets() {
         branch: None,
         agent_status: AgentStatus::Blocked,
         state_change_seq: 1,
+        state_changed_at_secs: None,
         state_labels: vec![("blocked".into(), "waiting".into())],
         tokens: Vec::new(),
         focused: true,

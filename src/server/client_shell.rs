@@ -190,6 +190,11 @@ pub(super) fn snapshot_with_completions(
                 branch,
                 agent_status: agent.agent_status,
                 state_change_seq: agent.state_change_seq,
+                state_changed_at_secs: app
+                    .state
+                    .terminals
+                    .get(agent.terminal_id.as_str())
+                    .and_then(|terminal| terminal.last_agent_state_changed_at),
                 state_labels,
                 tokens,
                 focused,

@@ -385,6 +385,14 @@ pub struct KeysConfig {
     pub next_agent: BindingConfig,
     /// Focus the next agent that needs input on the active machine. Unset by default.
     pub next_needs_input: BindingConfig,
+    /// Focus the next blocked agent, or next unread done agent if none are blocked. Unset by default.
+    pub next_attention: BindingConfig,
+    /// Fold idle Spaces and expand Spaces with active or attention agents. Unset by default.
+    pub fold_idle_spaces: BindingConfig,
+    /// Fold all Spaces in the unified sidebar. Unset by default.
+    pub fold_all_spaces: BindingConfig,
+    /// Expand all folded Spaces in the unified sidebar. Unset by default.
+    pub expand_all_spaces: BindingConfig,
     /// Focus an agent by index 1-9. Unset by default.
     pub focus_agent: BindingConfig,
     /// Local-client shortcut that sends a clipboard image to a remote Herdr session. Default: "ctrl+v".
@@ -524,6 +532,14 @@ pub(crate) struct KeysConfigOverlay {
     next_agent: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_needs_input: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_attention: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fold_idle_spaces: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fold_all_spaces: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expand_all_spaces: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     focus_agent: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -672,6 +688,10 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(previous_agent);
         apply_field!(next_agent);
         apply_field!(next_needs_input);
+        apply_field!(next_attention);
+        apply_field!(fold_idle_spaces);
+        apply_field!(fold_all_spaces);
+        apply_field!(expand_all_spaces);
         apply_field!(focus_agent);
         apply_field!(remote_image_paste);
         apply_field!(new_tab);
@@ -778,6 +798,10 @@ impl KeysConfig {
         copy_effective_action_field!(previous_agent, keybinds.previous_agent);
         copy_effective_action_field!(next_agent, keybinds.next_agent);
         copy_effective_action_field!(next_needs_input, keybinds.next_needs_input);
+        copy_effective_action_field!(next_attention, keybinds.next_attention);
+        copy_effective_action_field!(fold_idle_spaces, keybinds.fold_idle_spaces);
+        copy_effective_action_field!(fold_all_spaces, keybinds.fold_all_spaces);
+        copy_effective_action_field!(expand_all_spaces, keybinds.expand_all_spaces);
         copy_effective_indexed_field!(focus_agent, keybinds.focus_agent);
         copy_user_field!(remote_image_paste);
         copy_effective_action_field!(new_tab, keybinds.new_tab);
@@ -1151,6 +1175,10 @@ impl Default for KeysConfig {
             previous_agent: BindingConfig::empty(),
             next_agent: BindingConfig::empty(),
             next_needs_input: BindingConfig::empty(),
+            next_attention: BindingConfig::empty(),
+            fold_idle_spaces: BindingConfig::empty(),
+            fold_all_spaces: BindingConfig::empty(),
+            expand_all_spaces: BindingConfig::empty(),
             focus_agent: BindingConfig::empty(),
             remote_image_paste: "ctrl+v".into(),
             new_tab: BindingConfig::one("prefix+c"),

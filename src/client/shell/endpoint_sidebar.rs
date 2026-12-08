@@ -1,5 +1,6 @@
-use super::render::{display_width, put_right_text, put_text, ShellRenderState};
+use super::render::{display_width, put_right_text, put_text, unified_sidebar, ShellRenderState};
 use super::*;
+use ratatui::widgets::Widget;
 
 fn collapsed_groups_for_endpoint<'a>(
     state: &'a ShellRenderState<'_>,
@@ -295,10 +296,16 @@ pub(super) fn render_expanded(
     } else {
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
-    let (workspace_area, detail_area) =
-        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
-    hits.sidebar_section_divider =
-        crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
+    let (workspace_area, detail_area) = if config.spaces.unified_tree {
+        (
+            Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height),
+            Rect::default(),
+        )
+    } else {
+        hits.sidebar_section_divider =
+            crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
+        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split)
+    };
     put_text(
         buffer,
         workspace_area.x,
@@ -309,17 +316,54 @@ pub(super) fn render_expanded(
             .fg(palette.overlay0)
             .add_modifier(Modifier::BOLD),
     );
+    let header_rows = if config.spaces.unified_tree && !config.agent_header_rows.is_empty() {
+        let max_rows = workspace_area
+            .height
+            .saturating_sub(WORKSPACE_HEADER_ROWS + 2) as usize;
+        let count = config.agent_header_rows.len().min(max_rows);
+        for (index, row) in config.agent_header_rows.iter().take(count).enumerate() {
+            ratatui::widgets::Paragraph::new(ratatui::text::Line::from(row.as_str()))
+                .style(Style::default().fg(palette.text))
+                .render(
+                    Rect::new(
+                        workspace_area.x,
+                        workspace_area.y + WORKSPACE_HEADER_ROWS + index as u16,
+                        workspace_area.width,
+                        1,
+                    ),
+                    buffer,
+                );
+        }
+        if count > 0 {
+            (count as u16).saturating_add(1)
+        } else {
+            0
+        }
+    } else {
+        0
+    };
 
     let empty_collapsed_groups = HashSet::new();
+    let empty_folds = HashSet::new();
+    let active_inbox = unified_sidebar::PaneInboxView {
+        pinned: state.pinned_panes,
+        settled: state.settled_panes,
+        expanded_settled: state.expanded_settled_spaces,
+    };
 
-    enum Row {
+    enum Row<'a> {
         Endpoint(usize),
         Workspace {
             endpoint: usize,
             entry: WorkspaceEntry,
         },
+        Child {
+            endpoint: usize,
+            entry: WorkspaceEntry,
+            child: unified_sidebar::SpaceChild<'a>,
+        },
     }
-    let mut rows = Vec::new();
+    let mut rows: Vec<Row<'_>> = Vec::new();
     for (endpoint_index, endpoint) in state.endpoints.iter().enumerate() {
         rows.push(Row::Endpoint(endpoint_index));
         if state.collapsed_endpoints.contains(&endpoint.endpoint_id) {
@@ -328,29 +372,61 @@ pub(super) fn render_expanded(
         if let Some(snapshot) = endpoint.snapshot.as_deref() {
             let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
                 .unwrap_or(&empty_collapsed_groups);
-            rows.extend(
-                super::sidebar::workspace_entries(snapshot, collapsed_groups)
-                    .into_iter()
-                    .map(|entry| Row::Workspace {
-                        endpoint: endpoint_index,
-                        entry,
-                    }),
-            );
+            let entries = super::sidebar::workspace_entries(snapshot, collapsed_groups);
+            if config.spaces.unified_tree {
+                let is_active = &endpoint.endpoint_id == state.active_endpoint_id;
+                let folds = if is_active {
+                    state.folded_spaces
+                } else {
+                    &empty_folds
+                };
+                for (entry, child) in unified_sidebar::space_rows_with_inbox(
+                    snapshot,
+                    entries,
+                    config,
+                    folds,
+                    is_active.then_some(active_inbox),
+                ) {
+                    match child {
+                        None => rows.push(Row::Workspace {
+                            endpoint: endpoint_index,
+                            entry,
+                        }),
+                        Some(child) => rows.push(Row::Child {
+                            endpoint: endpoint_index,
+                            entry,
+                            child,
+                        }),
+                    }
+                }
+            } else {
+                rows.extend(entries.into_iter().map(|entry| Row::Workspace {
+                    endpoint: endpoint_index,
+                    entry,
+                }));
+            }
         }
     }
+    let body_offset = WORKSPACE_HEADER_ROWS.saturating_add(header_rows);
     let body = Rect::new(
         workspace_area.x,
-        workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
+        workspace_area.y.saturating_add(body_offset),
         workspace_area.width,
-        workspace_area
-            .height
-            .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
+        workspace_area.height.saturating_sub(body_offset + 1),
     );
     hits.workspace_body = body;
+    hits.unified_spaces = config.spaces.unified_tree;
     let row_heights = rows
         .iter()
         .map(|row| match row {
             Row::Endpoint(_) => 1,
+            Row::Child { child, .. } => match child {
+                unified_sidebar::SpaceChild::Agent(agent_row, _) => {
+                    agent_row.rows.len().clamp(1, u16::MAX as usize) as u16
+                }
+                _ => 1,
+            },
+            Row::Workspace { .. } if config.spaces.unified_tree => 1,
             Row::Workspace { endpoint, entry } => {
                 let endpoint = &state.endpoints[*endpoint];
                 let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
@@ -385,12 +461,34 @@ pub(super) fn render_expanded(
         .enumerate()
         .map(|(index, row)| match (row, rows.get(index + 1)) {
             (
-                Row::Workspace { endpoint, .. },
+                Row::Workspace { endpoint, .. } | Row::Child { endpoint, .. },
                 Some(Row::Workspace {
                     endpoint: next_endpoint,
                     entry,
                 }),
-            ) if endpoint == next_endpoint => u16::from(!entry.indented) * config.spaces.row_gap,
+            ) if endpoint == next_endpoint => {
+                if !entry.indented {
+                    config.spaces.row_gap
+                } else if matches!(row, Row::Child { .. }) {
+                    config.agents.row_gap
+                } else {
+                    0
+                }
+            }
+            (
+                Row::Workspace { endpoint, .. },
+                Some(Row::Child {
+                    endpoint: next_endpoint,
+                    ..
+                }),
+            ) if endpoint == next_endpoint => config.spaces.row_gap.saturating_sub(1),
+            (
+                Row::Child { endpoint, .. },
+                Some(Row::Child {
+                    endpoint: next_endpoint,
+                    ..
+                }),
+            ) if endpoint == next_endpoint => config.agents.row_gap,
             _ => 0,
         })
         .collect::<Vec<_>>();
@@ -418,7 +516,7 @@ pub(super) fn render_expanded(
                         }
                     })
             }
-            Row::Endpoint(_) => false,
+            Row::Endpoint(_) | Row::Child { .. } => false,
         });
         if let Some(selected_row) = selected_row {
             *state.workspace_scroll = super::scroll::list_scroll_start_to_reveal(
@@ -478,6 +576,137 @@ pub(super) fn render_expanded(
                     .saturating_add(1)
                     .saturating_add(gaps.get(row_index).copied().unwrap_or(0));
             }
+            Row::Child {
+                endpoint,
+                entry,
+                child,
+            } => {
+                let endpoint = &state.endpoints[*endpoint];
+                let Some(snapshot) = endpoint.snapshot.as_deref() else {
+                    continue;
+                };
+                let endpoint_active = &endpoint.endpoint_id == state.active_endpoint_id;
+                let height = row_heights[row_index].min(body.height);
+                if y.saturating_add(height) > body.bottom() {
+                    break;
+                }
+                let rect = Rect::new(body.x, y, content_width, height);
+                match child {
+                    unified_sidebar::SpaceChild::Agent(agent_row, _) => {
+                        let indent = content_width.min(if entry.indented { 5 } else { 3 });
+                        let nested =
+                            Rect::new(rect.x + indent, y, content_width - indent, height);
+                        let viewed = endpoint_active && agent_row.focused;
+                        if viewed {
+                            unified_sidebar::render_pane_highlight(
+                                buffer, rect, indent, palette,
+                            );
+                        }
+                        super::agent_sidebar::render_agent_row(buffer, nested, agent_row, config);
+                        if endpoint_active && state.pinned_panes.contains(&agent_row.pane_id) {
+                            unified_sidebar::render_pin_badge(buffer, rect, palette);
+                        }
+                        hits.endpoint_agents.push((
+                            rect,
+                            endpoint.endpoint_id.clone(),
+                            agent_row.pane_id.clone(),
+                        ));
+                    }
+                    unified_sidebar::SpaceChild::SettledToggle {
+                        workspace_id,
+                        count,
+                        expanded,
+                    } => {
+                        unified_sidebar::render_settled_toggle(
+                            buffer,
+                            Rect::new(rect.x.saturating_add(2), rect.y, rect.width.saturating_sub(2), 1),
+                            entry.indented,
+                            *count,
+                            *expanded,
+                            palette,
+                        );
+                        if endpoint_active {
+                            hits.settled_toggles.push((rect, (*workspace_id).to_owned()));
+                        }
+                    }
+                    unified_sidebar::SpaceChild::Pane(pane, tab) => {
+                        let focused = endpoint_active
+                            && snapshot.focused_tab_id.as_deref() == Some(pane.tab_id.as_str())
+                            && snapshot.workspaces[entry.index].focused;
+                        if focused {
+                            let indent = content_width.min(if entry.indented { 5 } else { 3 });
+                            unified_sidebar::render_pane_highlight(
+                                buffer, rect, indent, palette,
+                            );
+                        }
+                        let x = rect.x.saturating_add(if entry.indented { 8 } else { 6 });
+                        let style = Style::default().fg(if focused {
+                            palette.text
+                        } else {
+                            palette.subtext0
+                        });
+                        put_text(buffer, x.saturating_sub(2), y, 1, "·", style);
+                        put_text(
+                            buffer,
+                            x,
+                            y,
+                            rect.right().saturating_sub(x),
+                            unified_sidebar::ordinary_pane_label(pane, tab),
+                            style,
+                        );
+                        if endpoint_active && state.pinned_panes.contains(&pane.pane_id) {
+                            unified_sidebar::render_pin_badge(buffer, rect, palette);
+                        }
+                        hits.endpoint_agents.push((
+                            rect,
+                            endpoint.endpoint_id.clone(),
+                            pane.pane_id.clone(),
+                        ));
+                    }
+                    unified_sidebar::SpaceChild::Tab(tab) => {
+                        let focused = endpoint_active
+                            && snapshot.focused_tab_id.as_deref() == Some(tab.tab_id.as_str())
+                            && snapshot.workspaces[entry.index].focused;
+                        if focused {
+                            let indent = content_width.min(if entry.indented { 5 } else { 3 });
+                            unified_sidebar::render_pane_highlight(
+                                buffer, rect, indent, palette,
+                            );
+                        }
+                        let x = rect.x.saturating_add(if entry.indented { 8 } else { 6 });
+                        let style = Style::default().fg(if focused {
+                            palette.text
+                        } else {
+                            palette.subtext0
+                        });
+                        put_text(buffer, x.saturating_sub(2), y, 1, "·", style);
+                        put_text(
+                            buffer,
+                            x,
+                            y,
+                            rect.right().saturating_sub(x),
+                            tab.label.as_str(),
+                            style,
+                        );
+                        hits.endpoint_space_tabs.push((
+                            rect,
+                            endpoint.endpoint_id.clone(),
+                            tab.tab_id.clone(),
+                        ));
+                    }
+                }
+                if endpoint.status != ClientEndpointStatus::Online {
+                    buffer.set_style(
+                        rect,
+                        Style::default()
+                            .fg(palette.overlay0)
+                            .add_modifier(Modifier::DIM),
+                    );
+                }
+                y = y
+                    .saturating_add(height)
+                    .saturating_add(gaps.get(row_index).copied().unwrap_or(0));
+            }
             Row::Workspace { endpoint, entry } => {
                 let endpoint = &state.endpoints[*endpoint];
                 let Some(snapshot) = endpoint.snapshot.as_deref() else {
@@ -488,18 +717,7 @@ pub(super) fn render_expanded(
                 };
                 let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
                     .unwrap_or(&empty_collapsed_groups);
-                let status = super::sidebar::displayed_workspace_status(
-                    snapshot,
-                    workspace,
-                    collapsed_groups,
-                );
-                let tokens = super::sidebar::workspace_rows(
-                    workspace,
-                    status,
-                    entry.indented,
-                    &config.spaces,
-                );
-                let height = (tokens.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
+                let height = row_heights[row_index].min(body.height);
                 if y.saturating_add(height) > body.bottom() {
                     break;
                 }
@@ -514,19 +732,74 @@ pub(super) fn render_expanded(
                 let selected = state.selected_workspace_id.is_some_and(|target| {
                     target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
                 });
-                super::sidebar::render_workspace_rows(
-                    buffer,
-                    nested,
-                    status,
-                    config.status_indicators,
-                    entry,
-                    tokens,
-                    endpoint_active && workspace.focused,
-                    selected,
-                    state.selected_workspace_id.is_some(),
-                    false,
-                    palette,
-                );
+                let group_toggle = if config.spaces.unified_tree {
+                    if selected {
+                        buffer.set_style(
+                            rect,
+                            Style::default().bg(super::sidebar::workspace_selection_background(palette)),
+                        );
+                    }
+                    let folded = endpoint_active
+                        && state.folded_spaces.contains(&workspace.workspace_id);
+                    let summaries = if folded {
+                        unified_sidebar::folded_summaries(
+                            snapshot,
+                            state.folded_spaces,
+                            config,
+                        )
+                    } else {
+                        HashMap::new()
+                    };
+                    let empty_summary = unified_sidebar::FoldedSummary::default();
+                    let summary = folded.then(|| {
+                        summaries
+                            .get(workspace.workspace_id.as_str())
+                            .unwrap_or(&empty_summary)
+                    });
+                    unified_sidebar::render_unified_heading(
+                        buffer,
+                        nested,
+                        workspace,
+                        entry.indented,
+                        endpoint_active && workspace.focused && folded,
+                        summary,
+                        config,
+                    );
+                    None
+                } else {
+                    let status = super::sidebar::displayed_workspace_status(
+                        snapshot,
+                        workspace,
+                        collapsed_groups,
+                    );
+                    let tokens = super::sidebar::workspace_rows(
+                        workspace,
+                        status,
+                        entry.indented,
+                        &config.spaces,
+                    );
+                    super::sidebar::render_workspace_rows(
+                        buffer,
+                        nested,
+                        status,
+                        config.status_indicators,
+                        entry,
+                        tokens,
+                        endpoint_active && workspace.focused,
+                        selected,
+                        state.selected_workspace_id.is_some(),
+                        false,
+                        palette,
+                    );
+                    super::sidebar::render_parent_group_toggle(
+                        buffer,
+                        rect,
+                        snapshot,
+                        entry.index,
+                        collapsed_groups,
+                        palette,
+                    )
+                };
                 if endpoint.status != ClientEndpointStatus::Online {
                     buffer.set_style(
                         rect,
@@ -535,14 +808,6 @@ pub(super) fn render_expanded(
                             .add_modifier(Modifier::DIM),
                     );
                 }
-                let group_toggle = super::sidebar::render_parent_group_toggle(
-                    buffer,
-                    rect,
-                    snapshot,
-                    entry.index,
-                    collapsed_groups,
-                    palette,
-                );
                 hits.workspaces.push(WorkspaceHit {
                     rect,
                     endpoint_id: endpoint.endpoint_id.clone(),
@@ -599,16 +864,18 @@ pub(super) fn render_expanded(
             }),
         );
     }
-    super::endpoint_agents::render_expanded(
-        buffer,
-        detail_area,
-        active_snapshot.and_then(|snapshot| snapshot.agent_view_label.as_deref()),
-        state.endpoints,
-        state.active_endpoint_id,
-        config,
-        state.agent_scroll,
-        hits,
-    );
+    if !detail_area.is_empty() {
+        super::endpoint_agents::render_expanded(
+            buffer,
+            detail_area,
+            active_snapshot.and_then(|snapshot| snapshot.agent_view_label.as_deref()),
+            state.endpoints,
+            state.active_endpoint_id,
+            config,
+            state.agent_scroll,
+            hits,
+        );
+    }
     hits.sidebar_toggle = Rect::new(
         area.right().saturating_sub(2),
         area.bottom().saturating_sub(1),

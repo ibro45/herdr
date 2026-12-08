@@ -1029,6 +1029,7 @@ fn sidebar_cursor_does_not_focus_or_acknowledge() {
         branch: None,
         agent_status: AgentStatus::Working,
         state_change_seq: 1,
+        state_changed_at_secs: None,
         state_labels: Vec::new(),
         tokens: Vec::new(),
         focused: false,
