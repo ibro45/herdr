@@ -937,3 +937,20 @@ fn ordinary_sidebar_rows_prefer_pane_then_tab_label_and_empty_folded_heading_doe
         .compose(80, 20)
         .expect("narrow empty folded heading must not panic");
 }
+
+#[test]
+fn unified_sidebar_renders_client_agent_header_rows_above_space_body() {
+    let mut config = Config::default();
+    config.ui.sidebar.spaces.unified_tree = true;
+    let mut shell_config = ClientShellConfig::from_config(&config);
+    shell_config.agent_header_rows = vec!["Claude 42%".into(), "Codex 18%".into()];
+    let mut state = ClientShellState::new(shell_config);
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    let frame = state.compose(106, 24).unwrap();
+    let rows = frame_rows(&frame);
+    assert!(rows[2].contains("Claude 42%"), "{}", rows[2]);
+    assert!(rows[3].contains("Codex 18%"), "{}", rows[3]);
+    assert!(state.hits.workspace_body.y >= 5);
+    assert_eq!(state.hits.workspaces[0].rect.y, state.hits.workspace_body.y);
+}

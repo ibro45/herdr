@@ -282,13 +282,38 @@ pub(crate) fn render_sidebar(
         config,
         state.folded_spaces,
     );
+    let header_rows = if config.spaces.unified_tree && !config.agent_header_rows.is_empty() {
+        let max_rows = workspace_area
+            .height
+            .saturating_sub(WORKSPACE_HEADER_ROWS + 2) as usize;
+        let count = config.agent_header_rows.len().min(max_rows);
+        for (index, row) in config.agent_header_rows.iter().take(count).enumerate() {
+            Paragraph::new(Line::from(row.as_str()))
+                .style(Style::default().fg(palette.text))
+                .render(
+                    Rect::new(
+                        workspace_area.x,
+                        workspace_area.y + WORKSPACE_HEADER_ROWS + index as u16,
+                        workspace_area.width,
+                        1,
+                    ),
+                    buffer,
+                );
+        }
+        if count > 0 {
+            (count as u16).saturating_add(1)
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    let body_offset = WORKSPACE_HEADER_ROWS.saturating_add(header_rows);
     let body = Rect::new(
         workspace_area.x,
-        workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
+        workspace_area.y.saturating_add(body_offset),
         workspace_area.width,
-        workspace_area
-            .height
-            .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
+        workspace_area.height.saturating_sub(body_offset + 1),
     );
     hits.workspace_body = body;
     hits.unified_spaces = config.spaces.unified_tree;
