@@ -373,6 +373,8 @@ pub struct Keybinds {
     pub fold_idle_spaces: ActionKeybinds,
     pub fold_all_spaces: ActionKeybinds,
     pub expand_all_spaces: ActionKeybinds,
+    pub command_palette: ActionKeybinds,
+    pub toggle_drawer: ActionKeybinds,
     pub focus_agent: Vec<IndexedKeybind>,
     pub new_tab: ActionKeybinds,
     pub rename_tab: ActionKeybinds,
@@ -561,6 +563,8 @@ impl Config {
             fold_idle_spaces: empty_action!(),
             fold_all_spaces: empty_action!(),
             expand_all_spaces: empty_action!(),
+            command_palette: empty_action!(),
+            toggle_drawer: empty_action!(),
             focus_agent: Vec::new(),
             new_tab: empty_action!(),
             rename_tab: empty_action!(),
@@ -699,6 +703,8 @@ impl Config {
             apply_action!(keybinds.fold_idle_spaces, fold_idle_spaces, source);
             apply_action!(keybinds.fold_all_spaces, fold_all_spaces, source);
             apply_action!(keybinds.expand_all_spaces, expand_all_spaces, source);
+            apply_action!(keybinds.command_palette, command_palette, source);
+            apply_action!(keybinds.toggle_drawer, toggle_drawer, source);
             apply_indexed!(
                 keybinds.focus_agent,
                 focus_agent,

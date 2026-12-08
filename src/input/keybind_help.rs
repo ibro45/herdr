@@ -168,6 +168,11 @@ pub(crate) fn keybind_help_groups(
                     binding_label(&keybinds.expand_all_spaces),
                     "expand all spaces",
                 ),
+                entry(binding_label(&keybinds.command_palette), "command palette"),
+                entry(
+                    binding_label(&keybinds.toggle_drawer),
+                    "toggle terminal drawer",
+                ),
                 entry(indexed_label(&keybinds.focus_agent), "focus agent 1-9"),
                 entry(binding_label(&keybinds.new_tab), "new tab"),
                 entry(binding_label(&keybinds.rename_tab), "rename tab"),

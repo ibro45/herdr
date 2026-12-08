@@ -78,6 +78,7 @@ operations::define_operations! {
     TabRename(TabRenameParams) => "tab.rename", true, true;
     TabMove(TabMoveParams) => "tab.move", true, true;
     TabClose(TabTarget) => "tab.close", true, true;
+    TabToggleDrawer(TabTarget) => "tab.toggle_drawer", true, true;
     AgentList(EmptyParams) => "agent.list", false, false;
     AgentGet(AgentTarget) => "agent.get", false, false;
     AgentRead(AgentReadParams) => "agent.read", false, false;
@@ -119,7 +120,7 @@ operations::define_operations! {
     PaneRename(PaneRenameParams) => "pane.rename", true, true;
     PaneSendText(PaneSendTextParams) => "pane.send_text", false, false;
     PaneSendKeys(PaneSendKeysParams) => "pane.send_keys", false, false;
-    PaneSendInput(PaneSendInputParams) => "pane.send_input", false, false;
+    PaneSendInput(PaneSendInputParams) => "pane.send_input", false, true;
     PaneRead(PaneReadParams) => "pane.read", false, false;
     PaneReportAgent(PaneReportAgentParams) => "pane.report_agent", true, false;
     PaneReportAgentSession(PaneReportAgentSessionParams) => "pane.report_agent_session", true, false;

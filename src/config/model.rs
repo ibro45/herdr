@@ -393,6 +393,10 @@ pub struct KeysConfig {
     pub fold_all_spaces: BindingConfig,
     /// Expand all folded Spaces in the unified sidebar. Unset by default.
     pub expand_all_spaces: BindingConfig,
+    /// Open the fuzzy command palette for actions, plugins, and sidebar ops. Unset by default.
+    pub command_palette: BindingConfig,
+    /// Toggle a persistent per-tab bottom terminal drawer. Unset by default.
+    pub toggle_drawer: BindingConfig,
     /// Focus an agent by index 1-9. Unset by default.
     pub focus_agent: BindingConfig,
     /// Local-client shortcut that sends a clipboard image to a remote Herdr session. Default: "ctrl+v".
@@ -540,6 +544,10 @@ pub(crate) struct KeysConfigOverlay {
     fold_all_spaces: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     expand_all_spaces: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command_palette: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    toggle_drawer: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     focus_agent: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -692,6 +700,8 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(fold_idle_spaces);
         apply_field!(fold_all_spaces);
         apply_field!(expand_all_spaces);
+        apply_field!(command_palette);
+        apply_field!(toggle_drawer);
         apply_field!(focus_agent);
         apply_field!(remote_image_paste);
         apply_field!(new_tab);
@@ -802,6 +812,8 @@ impl KeysConfig {
         copy_effective_action_field!(fold_idle_spaces, keybinds.fold_idle_spaces);
         copy_effective_action_field!(fold_all_spaces, keybinds.fold_all_spaces);
         copy_effective_action_field!(expand_all_spaces, keybinds.expand_all_spaces);
+        copy_effective_action_field!(command_palette, keybinds.command_palette);
+        copy_effective_action_field!(toggle_drawer, keybinds.toggle_drawer);
         copy_effective_indexed_field!(focus_agent, keybinds.focus_agent);
         copy_user_field!(remote_image_paste);
         copy_effective_action_field!(new_tab, keybinds.new_tab);
@@ -1179,6 +1191,8 @@ impl Default for KeysConfig {
             fold_idle_spaces: BindingConfig::empty(),
             fold_all_spaces: BindingConfig::empty(),
             expand_all_spaces: BindingConfig::empty(),
+            command_palette: BindingConfig::empty(),
+            toggle_drawer: BindingConfig::empty(),
             focus_agent: BindingConfig::empty(),
             remote_image_paste: "ctrl+v".into(),
             new_tab: BindingConfig::one("prefix+c"),

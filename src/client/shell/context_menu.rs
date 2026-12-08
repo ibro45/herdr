@@ -10,14 +10,27 @@ impl ClientContextMenuOverlay {
         };
         let mut items = match &self.target {
             ClientContextMenuTarget::New {
-                workspace_label, ..
-            } => vec![
-                ClientContextMenuItem {
-                    label: format!("New tab in {workspace_label}").into(),
-                    action: Action::NewTab,
-                },
-                item("New space", Action::NewSpace),
-            ],
+                workspace_label,
+                is_git,
+                has_last_worktree,
+                ..
+            } => {
+                let mut items = vec![
+                    ClientContextMenuItem {
+                        label: format!("New tab in {workspace_label}").into(),
+                        action: Action::NewTab,
+                    },
+                    item("New space", Action::NewSpace),
+                ];
+                if *is_git {
+                    items.push(item("New Claude in worktree", Action::NewClaudeWorktree));
+                    items.push(item("New Codex in worktree", Action::NewCodexWorktree));
+                }
+                if *has_last_worktree {
+                    items.push(item("Reuse last worktree", Action::ReuseLastWorktree));
+                }
+                items
+            }
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
                 vec![item("Rename", Action::Rename), item("Close", Action::Close)]
             }
@@ -187,14 +200,19 @@ impl ClientShellState {
         });
         if let Some(workspace) = workspace.filter(|_| self.hits.unified_spaces) {
             let button = self.hits.new_workspace;
+            let is_git = workspace.worktree.is_some() || workspace.branch.is_some();
+            let has_last_worktree = self.resolved_last_worktree_workspace_id().is_some();
+            let item_count = 2 + usize::from(is_git) * 2 + usize::from(has_last_worktree);
             self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
                 target: ClientContextMenuTarget::New {
                     workspace_id: workspace.workspace_id.clone(),
                     workspace_label: workspace.label.clone(),
+                    is_git,
+                    has_last_worktree,
                 },
                 from_sidebar_cursor: false,
                 x: button.x,
-                y: button.y.saturating_sub(4),
+                y: button.y.saturating_sub((item_count as u16) + 2),
                 highlighted: 0,
             }));
             outcome.repaint = true;
@@ -341,10 +359,20 @@ impl ClientShellState {
             return;
         };
         match menu.target {
-            ClientContextMenuTarget::New { workspace_id, .. } => {
-                if action == ClientContextMenuAction::NewTab {
+            ClientContextMenuTarget::New { workspace_id, .. } => match action {
+                ClientContextMenuAction::NewTab => {
                     self.create_context_tab(workspace_id, outcome);
-                } else {
+                }
+                ClientContextMenuAction::NewClaudeWorktree => {
+                    self.begin_agent_worktree_create("claude", outcome);
+                }
+                ClientContextMenuAction::NewCodexWorktree => {
+                    self.begin_agent_worktree_create("codex", outcome);
+                }
+                ClientContextMenuAction::ReuseLastWorktree => {
+                    self.reuse_last_worktree(outcome);
+                }
+                _ => {
                     self.record_binding(
                         crate::input::KeybindMatch::Action(
                             crate::input::KeybindAction::NewWorkspace,
@@ -352,7 +380,7 @@ impl ClientShellState {
                         outcome,
                     );
                 }
-            }
+            },
             ClientContextMenuTarget::Workspace {
                 workspace_id,
                 close_group,

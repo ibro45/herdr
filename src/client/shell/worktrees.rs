@@ -329,6 +329,7 @@ impl ClientShellState {
             }
             KeybindAction::NewWorktree => PendingEndpointKind::PrepareWorktreeCreate {
                 workspace_id: workspace_id.clone(),
+                launch_agent: None,
             },
             KeybindAction::OpenWorktree => PendingEndpointKind::PrepareWorktreeOpen {
                 workspace_id: workspace_id.clone(),
@@ -350,6 +351,116 @@ impl ClientShellState {
                 trust_repository: false,
             }),
             kind,
+            outcome,
+        );
+    }
+
+    pub(super) fn begin_agent_worktree_create(
+        &mut self,
+        agent: &str,
+        outcome: &mut ClientShellInput,
+    ) {
+        use crate::api::schema::{Method, WorktreeListParams};
+
+        let Some(workspace_id) = self.workspace_action_id() else {
+            return;
+        };
+        let parent_workspace_id = self
+            .snapshot
+            .as_deref()
+            .and_then(|snapshot| {
+                let current = snapshot
+                    .workspaces
+                    .iter()
+                    .find(|ws| ws.workspace_id == workspace_id)?;
+                if let Some(worktree) = current
+                    .worktree
+                    .as_ref()
+                    .filter(|wt| wt.is_linked_worktree)
+                {
+                    snapshot
+                        .workspaces
+                        .iter()
+                        .find(|candidate| {
+                            candidate.worktree.as_ref().is_some_and(|wt| {
+                                wt.key == worktree.key && !wt.is_linked_worktree
+                            })
+                        })
+                        .map(|parent| parent.workspace_id.clone())
+                } else {
+                    Some(workspace_id.clone())
+                }
+            })
+            .unwrap_or(workspace_id);
+        self.push_endpoint_method_with_kind(
+            Method::WorktreeList(WorktreeListParams {
+                workspace_id: Some(parent_workspace_id.clone()),
+                cwd: None,
+                trust_repository: false,
+            }),
+            PendingEndpointKind::PrepareWorktreeCreate {
+                workspace_id: parent_workspace_id,
+                launch_agent: Some(agent.to_owned()),
+            },
+            outcome,
+        );
+    }
+
+    pub(super) fn resolved_last_worktree_workspace_id(&self) -> Option<String> {
+        let snapshot = self.snapshot.as_deref()?;
+        if let Some(last_id) = self.last_worktree_workspace_id.as_deref() {
+            if snapshot.workspaces.iter().any(|ws| {
+                ws.workspace_id == last_id
+                    && ws
+                        .worktree
+                        .as_ref()
+                        .is_some_and(|wt| wt.is_linked_worktree)
+            }) {
+                return Some(last_id.to_owned());
+            }
+        }
+        let focused_repo_key = snapshot
+            .focused_workspace_id
+            .as_deref()
+            .and_then(|id| snapshot.workspaces.iter().find(|ws| ws.workspace_id == id))
+            .and_then(|ws| ws.worktree.as_ref())
+            .map(|wt| wt.key.as_str());
+        if let Some(repo_key) = focused_repo_key {
+            if let Some(ws) = snapshot.workspaces.iter().rev().find(|ws| {
+                ws.worktree
+                    .as_ref()
+                    .is_some_and(|wt| wt.key == repo_key && wt.is_linked_worktree)
+            }) {
+                return Some(ws.workspace_id.clone());
+            }
+        }
+        snapshot
+            .workspaces
+            .iter()
+            .rev()
+            .find(|ws| {
+                ws.worktree
+                    .as_ref()
+                    .is_some_and(|wt| wt.is_linked_worktree)
+            })
+            .map(|ws| ws.workspace_id.clone())
+    }
+
+    pub(super) fn reuse_last_worktree(&mut self, outcome: &mut ClientShellInput) {
+        let Some(workspace_id) = self.resolved_last_worktree_workspace_id() else {
+            self.set_endpoint_error("No active worktree to reuse.");
+            outcome.repaint = true;
+            return;
+        };
+        self.last_worktree_workspace_id = Some(workspace_id.clone());
+        self.push_endpoint_method(
+            crate::api::schema::Method::TabCreate(crate::api::schema::TabCreateParams {
+                workspace_id: Some(workspace_id),
+                cwd: None,
+                focus: true,
+                label: None,
+                env: Default::default(),
+            }),
             outcome,
         );
     }
@@ -388,6 +499,7 @@ impl ClientShellState {
         create.creating = true;
         create.error = None;
         let workspace_id = create.source_workspace_id.clone();
+        let launch_agent = create.launch_agent.clone();
         if !self.push_endpoint_method_with_kind(
             crate::api::schema::Method::WorktreeCreate(crate::api::schema::WorktreeCreateParams {
                 workspace_id: Some(workspace_id),
@@ -399,7 +511,7 @@ impl ClientShellState {
                 focus: false,
                 trust_repository: false,
             }),
-            PendingEndpointKind::WorktreeCreate,
+            PendingEndpointKind::WorktreeCreate { launch_agent },
             outcome,
         ) {
             if let Some(ClientShellOverlay::WorktreeCreate(create)) = self.overlay.as_mut() {
@@ -501,7 +613,10 @@ impl ClientShellState {
 
         match (kind, result) {
             (
-                PendingEndpointKind::PrepareWorktreeCreate { workspace_id },
+                PendingEndpointKind::PrepareWorktreeCreate {
+                    workspace_id,
+                    launch_agent,
+                },
                 Ok(ResponseResult::WorktreeList { source, .. }),
             ) => {
                 let seed = std::time::SystemTime::now()
@@ -520,6 +635,7 @@ impl ClientShellState {
                         repo_name: source.repo_name,
                         branch: TextEditor::new(&branch, true),
                         checkout_path,
+                        launch_agent,
                         error: None,
                         creating: false,
                     },
@@ -588,27 +704,58 @@ impl ClientShellState {
                 true
             }
             (
-                PendingEndpointKind::WorktreeCreate,
-                Ok(ResponseResult::WorktreeCreated { tab, .. }),
+                PendingEndpointKind::WorktreeCreate { launch_agent },
+                Ok(ResponseResult::WorktreeCreated {
+                    workspace,
+                    tab,
+                    root_pane,
+                    ..
+                }),
             ) => {
                 self.overlay = None;
+                self.last_worktree_workspace_id = Some(workspace.workspace_id);
                 self.push_endpoint_method(
                     crate::api::schema::Method::TabFocus(crate::api::schema::TabTarget {
                         tab_id: tab.tab_id,
                     }),
                     outcome,
                 );
+                if let Some(agent_command) = launch_agent {
+                    self.push_endpoint_method(
+                        crate::api::schema::Method::PaneSendInput(
+                            crate::api::schema::PaneSendInputParams {
+                                pane_id: root_pane.pane_id,
+                                text: agent_command,
+                                keys: vec!["Enter".to_owned()],
+                            },
+                        ),
+                        outcome,
+                    );
+                }
                 true
             }
-            (PendingEndpointKind::WorktreeOpen, Ok(ResponseResult::WorktreeOpened { .. }))
-            | (
+            (
+                PendingEndpointKind::WorktreeOpen,
+                Ok(ResponseResult::WorktreeOpened {
+                    workspace,
+                    worktree,
+                    ..
+                }),
+            ) => {
+                self.overlay = None;
+                if worktree.is_linked_worktree {
+                    self.last_worktree_workspace_id = Some(workspace.workspace_id);
+                }
+                true
+            }
+            (
                 PendingEndpointKind::WorktreeRemove { .. },
                 Ok(ResponseResult::WorktreeRemoved { .. }),
             ) => {
                 self.overlay = None;
                 true
             }
-            (PendingEndpointKind::WorktreeCreate, Err(error)) => {
+            (PendingEndpointKind::WorktreeCreate { .. }, Err(error)) => {
                 if let Some(ClientShellOverlay::WorktreeCreate(create)) = self.overlay.as_mut() {
                     create.creating = false;
                     create.error = Some(error.message);

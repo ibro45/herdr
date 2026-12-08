@@ -276,11 +276,20 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             filter: None,
             group_workspaces: false,
         }),
+        ClientShellOverlay::CommandPalette(
+            super::super::command_palette::ClientCommandPaletteOverlay {
+                query: TextEditor::default(),
+                items: Vec::new(),
+                selected: 0,
+                scroll: 0,
+            },
+        ),
         ClientShellOverlay::WorktreeCreate(ClientWorktreeCreateOverlay {
             source_workspace_id: "ws_1".into(),
             repo_name: "repo".into(),
             branch: "branch".into(),
             checkout_path: "path".into(),
+            launch_agent: None,
             error: None,
             creating: false,
         }),

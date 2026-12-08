@@ -2018,6 +2018,49 @@ impl ClientShellState {
             }
             return;
         }
+        if matches!(self.overlay, Some(ClientShellOverlay::CommandPalette(_))) {
+            let row_hit = self
+                .hits
+                .palette_rows
+                .iter()
+                .find(|(rect, _)| super::contains(*rect, point))
+                .copied();
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    if let Some((_, filtered_pos)) = row_hit {
+                        if let Some(ClientShellOverlay::CommandPalette(palette)) =
+                            self.overlay.as_mut()
+                        {
+                            palette.selected = filtered_pos;
+                        }
+                        outcome.repaint = true;
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some((_, filtered_pos)) = row_hit {
+                        if let Some(ClientShellOverlay::CommandPalette(palette)) =
+                            self.overlay.as_mut()
+                        {
+                            palette.selected = filtered_pos;
+                        }
+                        self.accept_command_palette_selection(outcome);
+                    } else if !super::contains(self.hits.palette_popup, point) {
+                        self.overlay = None;
+                        outcome.repaint = true;
+                    }
+                }
+                MouseEventKind::ScrollUp => {
+                    self.move_command_palette_selection(-3);
+                    outcome.repaint = true;
+                }
+                MouseEventKind::ScrollDown => {
+                    self.move_command_palette_selection(3);
+                    outcome.repaint = true;
+                }
+                _ => {}
+            }
+            return;
+        }
         if matches!(self.overlay, Some(ClientShellOverlay::Navigator(_))) {
             let row_hit = self
                 .hits

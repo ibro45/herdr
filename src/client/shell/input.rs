@@ -584,6 +584,7 @@ impl ClientShellState {
                     search_focused: true,
                     ..
                 }))
+                | Some(ClientShellOverlay::CommandPalette(_))
                 | Some(ClientShellOverlay::Help(ClientHelpOverlay {
                     search_focused: true,
                     ..

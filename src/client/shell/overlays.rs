@@ -15,6 +15,9 @@ pub(crate) struct OverlayRender {
     pub(crate) navigator_rows: Vec<(Rect, ClientNavigatorTarget)>,
     pub(crate) navigator_scrollbar: Rect,
     pub(crate) navigator_scroll_metrics: Option<crate::pane::ScrollMetrics>,
+    pub(crate) palette_popup: Rect,
+    pub(crate) palette_search: Rect,
+    pub(crate) palette_rows: Vec<(Rect, usize)>,
     pub(crate) worktree_search: Rect,
     pub(crate) worktree_rows: Vec<(Rect, usize)>,
     pub(crate) help_popup: Rect,
@@ -67,6 +70,7 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::Navigator(v) => {
             render_navigator_overlay(b, v, endpoints, active_endpoint_id, p)
         }
+        ClientShellOverlay::CommandPalette(v) => render_command_palette_overlay(b, v, p),
         ClientShellOverlay::Settings(v) => {
             settings_overlay::render_settings_overlay(b, v, s.integration_updates_available, p)
         }
@@ -696,6 +700,203 @@ fn render_rename_overlay(
         navigator_rows: Vec::new(),
         worktree_search: Rect::default(),
         worktree_rows: Vec::new(),
+        cursor,
+        ..OverlayRender::default()
+    })
+}
+
+fn render_command_palette_overlay(
+    b: &mut Buffer,
+    palette: &super::command_palette::ClientCommandPaletteOverlay,
+    p: &Palette,
+) -> Option<OverlayRender> {
+    let a = b.area;
+    let width = a.width.saturating_sub(4).min(84);
+    let height = a.height.saturating_sub(2).min(24);
+    if width < 16 || height < 8 {
+        return None;
+    }
+    let q = Rect::new(
+        a.x + (a.width - width) / 2,
+        a.y + (a.height - height) / 2,
+        width,
+        height,
+    )
+    .intersection(a);
+    let i = panel(b, q, p.accent, p.panel_bg)?;
+    put_text(
+        b,
+        q.x + 2,
+        q.y,
+        q.width.saturating_sub(4),
+        " Command Palette ",
+        Style::default().fg(p.accent).bg(p.panel_bg),
+    );
+    let filtered = palette.filtered_indices();
+    let count = format!(
+        "{} {}",
+        filtered.len(),
+        if filtered.len() == 1 {
+            "action"
+        } else {
+            "actions"
+        }
+    );
+    let prompt_prefix = " > ";
+    put_text(
+        b,
+        i.x,
+        i.y,
+        display_width(prompt_prefix),
+        prompt_prefix,
+        Style::default()
+            .fg(p.accent)
+            .bg(p.panel_bg)
+            .add_modifier(Modifier::BOLD),
+    );
+    let input_width = i
+        .width
+        .saturating_sub(display_width(prompt_prefix) + display_width(&count) + 1);
+    let cursor = if palette.query.is_empty() {
+        put_text(
+            b,
+            i.x + display_width(prompt_prefix),
+            i.y,
+            input_width,
+            "type to filter actions and commands…",
+            Style::default().fg(p.overlay0).bg(p.panel_bg),
+        );
+        text_editor::render(
+            b,
+            Rect::new(i.x + display_width(prompt_prefix), i.y, input_width, 1),
+            &palette.query,
+            Style::default().fg(p.text).bg(p.panel_bg),
+        )
+    } else {
+        text_editor::render(
+            b,
+            Rect::new(i.x + display_width(prompt_prefix), i.y, input_width, 1),
+            &palette.query,
+            Style::default().fg(p.text).bg(p.panel_bg),
+        )
+    };
+    put_right_text(
+        b,
+        i,
+        i.y,
+        &count,
+        Style::default().fg(p.overlay0).bg(p.panel_bg),
+    );
+    put_text(
+        b,
+        i.x,
+        i.y + 1,
+        i.width,
+        &"─".repeat(i.width as usize),
+        Style::default().fg(p.surface1).bg(p.panel_bg),
+    );
+    let body = Rect::new(i.x, i.y + 2, i.width, i.height.saturating_sub(4));
+    let selected = if filtered.is_empty() {
+        0
+    } else {
+        palette.selected.min(filtered.len() - 1)
+    };
+    let max_scroll = filtered.len().saturating_sub(body.height as usize);
+    let scroll = palette
+        .scroll
+        .max(selected.saturating_sub(body.height.saturating_sub(1) as usize))
+        .min(selected)
+        .min(max_scroll);
+    let mut row_hits = Vec::new();
+    if filtered.is_empty() {
+        put_text(
+            b,
+            body.x,
+            body.y,
+            body.width,
+            " No matching commands",
+            Style::default().fg(p.overlay0).bg(p.panel_bg),
+        );
+    } else {
+        for (visible_idx, &item_index) in filtered
+            .iter()
+            .skip(scroll)
+            .take(body.height as usize)
+            .enumerate()
+        {
+            let filtered_pos = scroll + visible_idx;
+            let item = &palette.items[item_index];
+            let row_y = body.y + visible_idx as u16;
+            let rect = Rect::new(body.x, row_y, body.width, 1);
+            row_hits.push((rect, filtered_pos));
+            let is_selected = filtered_pos == selected;
+            let bg = if is_selected { p.accent } else { p.panel_bg };
+            let fg = if is_selected { contrast(p) } else { p.text };
+            let meta_fg = if is_selected {
+                contrast(p)
+            } else {
+                p.overlay0
+            };
+            b.set_style(rect, Style::default().fg(fg).bg(bg));
+            let cat = format!(" {:<8} ", item.category);
+            let cat_w = display_width(&cat);
+            put_text(
+                b,
+                rect.x,
+                row_y,
+                cat_w.min(rect.width),
+                &cat,
+                Style::default().fg(meta_fg).bg(bg),
+            );
+            let shortcut_text = item
+                .shortcut
+                .as_deref()
+                .map(|s| format!(" {s} "))
+                .unwrap_or_default();
+            let shortcut_w = display_width(&shortcut_text);
+            let label_w = rect.width.saturating_sub(cat_w + shortcut_w);
+            put_text(
+                b,
+                rect.x.saturating_add(cat_w),
+                row_y,
+                label_w,
+                &item.label,
+                Style::default()
+                    .fg(fg)
+                    .bg(bg)
+                    .add_modifier(if is_selected {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            );
+            if !shortcut_text.is_empty() && rect.width > cat_w + shortcut_w {
+                put_right_text(
+                    b,
+                    rect,
+                    row_y,
+                    &shortcut_text,
+                    Style::default().fg(meta_fg).bg(bg),
+                );
+            }
+        }
+    }
+    if i.height >= 4 {
+        let footer_y = i.bottom().saturating_sub(1);
+        put_text(
+            b,
+            i.x,
+            footer_y,
+            i.width,
+            " ↑↓ select  ↵ run  esc close",
+            Style::default().fg(p.overlay0).bg(p.panel_bg),
+        );
+    }
+    Some(OverlayRender {
+        area: q,
+        palette_popup: q,
+        palette_search: Rect::new(i.x, i.y, i.width, 1),
+        palette_rows: row_hits,
         cursor,
         ..OverlayRender::default()
     })

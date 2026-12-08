@@ -130,6 +130,9 @@ pub(super) struct ShellHitMap {
     pub(super) navigator_rows: Vec<(Rect, ClientNavigatorTarget)>,
     pub(super) navigator_scrollbar: Rect,
     pub(super) navigator_scroll_metrics: Option<crate::pane::ScrollMetrics>,
+    pub(super) palette_popup: Rect,
+    pub(super) palette_search: Rect,
+    pub(super) palette_rows: Vec<(Rect, usize)>,
     pub(super) worktree_search: Rect,
     pub(super) worktree_rows: Vec<(Rect, usize)>,
     pub(super) help_popup: Rect,
@@ -304,6 +307,7 @@ pub(super) enum ClientShellOverlayKind {
     ConfirmClose,
     Help,
     Navigator,
+    CommandPalette,
     WorktreeCreate,
     WorktreeOpen,
     WorktreeRemove,
@@ -448,6 +452,7 @@ pub(super) struct ClientWorktreeCreateOverlay {
     pub(super) repo_name: String,
     pub(super) branch: TextEditor,
     pub(super) checkout_path: String,
+    pub(super) launch_agent: Option<String>,
     pub(super) error: Option<String>,
     pub(super) creating: bool,
 }
@@ -540,6 +545,9 @@ pub(super) enum ClientContextMenuAction {
     ToggleGroup,
     NewTab,
     NewSpace,
+    NewClaudeWorktree,
+    NewCodexWorktree,
+    ReuseLastWorktree,
     RenamePane,
     ClearPaneName,
     MarkUnread,
@@ -558,6 +566,8 @@ pub(super) enum ClientContextMenuTarget {
     New {
         workspace_id: String,
         workspace_label: String,
+        is_git: bool,
+        has_last_worktree: bool,
     },
     Workspace {
         workspace_id: String,
@@ -625,6 +635,7 @@ pub(super) enum ClientShellOverlay {
     ConfirmClose(ClientConfirmCloseOverlay),
     Help(ClientHelpOverlay),
     Navigator(ClientNavigatorOverlay),
+    CommandPalette(super::command_palette::ClientCommandPaletteOverlay),
     WorktreeCreate(ClientWorktreeCreateOverlay),
     WorktreeOpen(ClientWorktreeOpenOverlay),
     WorktreeRemove(ClientWorktreeRemoveOverlay),
@@ -643,6 +654,7 @@ impl ClientShellOverlay {
             Self::ConfirmClose(_) => ClientShellOverlayKind::ConfirmClose,
             Self::Help(_) => ClientShellOverlayKind::Help,
             Self::Navigator(_) => ClientShellOverlayKind::Navigator,
+            Self::CommandPalette(_) => ClientShellOverlayKind::CommandPalette,
             Self::WorktreeCreate(_) => ClientShellOverlayKind::WorktreeCreate,
             Self::WorktreeOpen(_) => ClientShellOverlayKind::WorktreeOpen,
             Self::WorktreeRemove(_) => ClientShellOverlayKind::WorktreeRemove,
@@ -667,6 +679,7 @@ pub(super) enum PendingEndpointKind {
     IntegrationInstall,
     PrepareWorktreeCreate {
         workspace_id: String,
+        launch_agent: Option<String>,
     },
     PrepareWorktreeOpen {
         workspace_id: String,
@@ -674,7 +687,9 @@ pub(super) enum PendingEndpointKind {
     PrepareWorktreeRemove {
         workspace_id: String,
     },
-    WorktreeCreate,
+    WorktreeCreate {
+        launch_agent: Option<String>,
+    },
     WorktreeOpen,
     WorktreeRemove {
         forced: bool,
@@ -926,6 +941,7 @@ pub(crate) struct ClientShellState {
     pub(super) settled_panes: HashSet<String>,
     pub(super) expanded_settled_spaces: HashSet<String>,
     pub(super) pane_inbox: HashMap<String, preferences::ClientPaneInbox>,
+    pub(super) last_worktree_workspace_id: Option<String>,
     pub(super) last_elapsed_repaint: Option<std::time::Instant>,
     pub(super) collapsed_groups: HashSet<String>,
     pub(super) remote_collapsed_groups: HashMap<ClientEndpointId, HashSet<String>>,
@@ -1120,6 +1136,7 @@ impl ClientShellState {
             settled_panes: HashSet::new(),
             expanded_settled_spaces: HashSet::new(),
             pane_inbox,
+            last_worktree_workspace_id: None,
             last_elapsed_repaint: None,
             collapsed_groups: preferences.collapsed_groups.into_iter().collect(),
             remote_collapsed_groups,
@@ -1915,6 +1932,26 @@ impl ClientShellState {
                     self.chrome_drag = None;
                 }
                 Some(_) => {}
+            }
+        }
+        if let Some(focused_ws_id) = snapshot.focused_workspace_id.as_deref() {
+            if snapshot.workspaces.iter().any(|ws| {
+                ws.workspace_id == focused_ws_id
+                    && ws
+                        .worktree
+                        .as_ref()
+                        .is_some_and(|worktree| worktree.is_linked_worktree)
+            }) {
+                self.last_worktree_workspace_id = Some(focused_ws_id.to_owned());
+            }
+        }
+        if let Some(last_id) = self.last_worktree_workspace_id.as_deref() {
+            if !snapshot
+                .workspaces
+                .iter()
+                .any(|ws| ws.workspace_id == last_id)
+            {
+                self.last_worktree_workspace_id = None;
             }
         }
         self.snapshot = Some(snapshot);

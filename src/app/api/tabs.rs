@@ -213,6 +213,73 @@ impl App {
         encode_success(id, ResponseResult::TabList { tabs })
     }
 
+    pub(super) fn handle_tab_toggle_drawer(&mut self, id: String, target: TabTarget) -> String {
+        let Some((ws_idx, tab_idx)) = self.parse_tab_id(&target.tab_id) else {
+            return tab_not_found(id, &target.tab_id);
+        };
+        let Some(target_pane) = self
+            .state
+            .workspaces
+            .get(ws_idx)
+            .and_then(|ws| ws.tabs.get(tab_idx))
+            .map(|tab| tab.layout.focused())
+        else {
+            return tab_not_found(id, &target.tab_id);
+        };
+        let cwd = self.resolve_new_terminal_cwd(self.focused_pane_cwd_in_workspace(ws_idx));
+        let (rows, cols) = self
+            .state
+            .new_pane_size(crate::ui::NewPanePlacement::Split {
+                ws_idx,
+                target: target_pane,
+                direction: ratatui::layout::Direction::Vertical,
+                ratio: 0.70,
+            });
+        let default_shell = self.state.default_shell.clone();
+        let scrollback_limit_bytes = self.state.pane_scrollback_limit_bytes;
+        let host_terminal_theme = self.state.host_terminal_theme;
+        let host_terminal_appearance = self.pane_host_terminal_appearance();
+        let toggled = self
+            .state
+            .workspaces
+            .get_mut(ws_idx)
+            .ok_or_else(|| std::io::Error::other("workspace disappeared"))
+            .and_then(|ws| {
+                ws.toggle_tab_drawer(
+                    tab_idx,
+                    rows,
+                    cols,
+                    cwd,
+                    scrollback_limit_bytes,
+                    host_terminal_theme,
+                    host_terminal_appearance,
+                    crate::pane::PaneShellConfig::new(&default_shell, self.state.shell_mode),
+                )
+            });
+        match toggled {
+            Ok(Some(new_pane)) => {
+                self.terminal_runtimes
+                    .insert(new_pane.terminal.id.clone(), new_pane.runtime);
+                self.state
+                    .terminals
+                    .insert(new_pane.terminal.id.clone(), new_pane.terminal);
+                self.state
+                    .remove_alias_shadowed_by_new_pane(new_pane.pane_id);
+                self.schedule_session_save();
+                self.emit_layout_updated_event(ws_idx, tab_idx);
+                let tab = self.tab_info(ws_idx, tab_idx).unwrap();
+                encode_success(id, ResponseResult::TabInfo { tab })
+            }
+            Ok(None) => {
+                self.schedule_session_save();
+                self.emit_layout_updated_event(ws_idx, tab_idx);
+                let tab = self.tab_info(ws_idx, tab_idx).unwrap();
+                encode_success(id, ResponseResult::TabInfo { tab })
+            }
+            Err(err) => encode_error(id, "tab_toggle_drawer_failed", err.to_string()),
+        }
+    }
+
     pub(super) fn handle_tab_close(&mut self, id: String, target: TabTarget) -> String {
         let Some((ws_idx, tab_idx)) = self.parse_tab_id(&target.tab_id) else {
             return tab_not_found(id, &target.tab_id);
@@ -229,7 +296,7 @@ impl App {
         let pane_ids = ws
             .tabs
             .get(tab_idx)
-            .map(|tab| tab.layout.pane_ids())
+            .map(|tab| tab.panes.keys().copied().collect::<Vec<_>>())
             .unwrap_or_default();
 
         if closes_workspace {
@@ -477,6 +544,81 @@ mod tests {
             crate::worktree::canonical_or_original(created_cwd),
             crate::worktree::canonical_or_original(&cached_cwd)
         );
+        shutdown_test_runtimes(&mut app);
+    }
+
+    #[tokio::test]
+    async fn tab_toggle_drawer_persists_terminal_across_hide_and_show() {
+        let event_hub = crate::api::EventHub::default();
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            event_hub,
+        );
+        app.state.default_shell = exiting_test_command().into();
+        app.state.shell_mode = ShellModeConfig::NonLogin;
+        app.state.workspaces = vec![Workspace::test_new("tabs")];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.ensure_test_terminals();
+
+        let tab_id = app.public_tab_id(0, 0).unwrap();
+        let root_pane = app.state.workspaces[0].tabs[0].root_pane;
+
+        // First toggle spawns and attaches the bottom drawer.
+        let response = app.handle_tab_toggle_drawer(
+            "req-open".into(),
+            TabTarget {
+                tab_id: tab_id.clone(),
+            },
+        );
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        assert!(matches!(success.result, ResponseResult::TabInfo { .. }));
+        let tab = &app.state.workspaces[0].tabs[0];
+        let drawer_pane = tab.drawer_pane.expect("drawer pane created");
+        assert_ne!(drawer_pane, root_pane);
+        assert!(!tab.drawer_hidden);
+        assert_eq!(tab.layout.pane_count(), 2);
+        assert_eq!(tab.layout.focused(), drawer_pane);
+        let drawer_terminal_id = tab.terminal_id(drawer_pane).cloned().unwrap();
+        assert!(app.state.terminals.contains_key(&drawer_terminal_id));
+
+        // Second toggle hides the drawer from layout while keeping its terminal alive.
+        let response = app.handle_tab_toggle_drawer(
+            "req-hide".into(),
+            TabTarget {
+                tab_id: tab_id.clone(),
+            },
+        );
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        assert!(matches!(success.result, ResponseResult::TabInfo { .. }));
+        let tab = &app.state.workspaces[0].tabs[0];
+        assert_eq!(tab.drawer_pane, Some(drawer_pane));
+        assert!(tab.drawer_hidden);
+        assert_eq!(tab.layout.pane_count(), 1);
+        assert_eq!(tab.layout.focused(), root_pane);
+        assert!(tab.panes.contains_key(&drawer_pane));
+        assert!(app.state.terminals.contains_key(&drawer_terminal_id));
+
+        // Third toggle reattaches the exact same drawer pane and terminal.
+        let response = app.handle_tab_toggle_drawer(
+            "req-reopen".into(),
+            TabTarget {
+                tab_id: tab_id.clone(),
+            },
+        );
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        assert!(matches!(success.result, ResponseResult::TabInfo { .. }));
+        let tab = &app.state.workspaces[0].tabs[0];
+        assert_eq!(tab.drawer_pane, Some(drawer_pane));
+        assert!(!tab.drawer_hidden);
+        assert_eq!(tab.layout.pane_count(), 2);
+        assert_eq!(tab.layout.focused(), drawer_pane);
+        assert_eq!(tab.terminal_id(drawer_pane), Some(&drawer_terminal_id));
+
         shutdown_test_runtimes(&mut app);
     }
 }

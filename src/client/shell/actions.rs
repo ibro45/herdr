@@ -48,6 +48,11 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                if action == crate::input::KeybindAction::CommandPalette {
+                    self.open_command_palette();
+                    outcome.repaint = true;
+                    return;
+                }
                 if action == crate::input::KeybindAction::NextNeedsInput {
                     if let Some((endpoint_id, pane_id)) =
                         super::aggregate_navigation::next_blocked_target(
@@ -1149,6 +1154,9 @@ impl ClientShellState {
             KeybindAction::Zoom => Some(Method::PaneZoom(PaneZoomParams {
                 pane_id: focused_pane,
                 mode: PaneZoomMode::Toggle,
+            })),
+            KeybindAction::ToggleDrawer => Some(Method::TabToggleDrawer(TabTarget {
+                tab_id: focused_tab?,
             })),
             KeybindAction::ClearPane => Some(Method::PaneClear(PaneTarget {
                 pane_id: focused_pane?,

@@ -50,6 +50,7 @@ fn modal_paste_target_requires_a_focused_editable_client_field() {
             repo_name: "repo".into(),
             branch: TextEditor::default(),
             checkout_path: String::new(),
+            launch_agent: None,
             error: None,
             creating: true,
         },

@@ -122,6 +122,41 @@ impl TileLayout {
         count_panes(&self.root)
     }
 
+    /// Attach `drawer_id` as a full-width bottom drawer occupying `drawer_ratio` of the tab height.
+    pub fn attach_bottom_drawer(&mut self, drawer_id: PaneId, drawer_ratio: f32) {
+        let top_ratio = (1.0 - drawer_ratio).clamp(0.4, 0.85);
+        let placeholder = Node::Pane(drawer_id);
+        let existing = std::mem::replace(&mut self.root, placeholder);
+        self.root = Node::Split {
+            direction: Direction::Vertical,
+            ratio: top_ratio,
+            first: Box::new(existing),
+            second: Box::new(Node::Pane(drawer_id)),
+        };
+        self.set_focus(drawer_id);
+    }
+
+    /// Detach `drawer_id` from the layout tree (returning its last height ratio if it was a bottom split).
+    /// Returns `None` if `drawer_id` is the only pane in the layout.
+    pub fn detach_bottom_drawer(&mut self, drawer_id: PaneId) -> Option<f32> {
+        if self.pane_count() <= 1 || !self.pane_ids().contains(&drawer_id) {
+            return None;
+        }
+        let saved_ratio = match &self.root {
+            Node::Split {
+                direction: Direction::Vertical,
+                ratio,
+                second,
+                ..
+            } if matches!(second.as_ref(), Node::Pane(id) if *id == drawer_id) => {
+                (1.0 - *ratio).clamp(0.15, 0.6)
+            }
+            _ => 0.30,
+        };
+        self.close_pane(drawer_id);
+        Some(saved_ratio)
+    }
+
     /// Compute rects for all panes given the available area.
     pub fn panes(&self, area: Rect) -> Vec<PaneInfo> {
         let mut result = Vec::new();

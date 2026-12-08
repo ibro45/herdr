@@ -22,6 +22,7 @@ fn shell(field: usize) -> ClientShellState {
             state.handle_worktree_endpoint_result(
                 PendingEndpointKind::PrepareWorktreeCreate {
                     workspace_id: "ws_1".into(),
+                    launch_agent: None,
                 },
                 Ok(worktree_list_result(None)),
                 &mut ClientShellInput::default(),

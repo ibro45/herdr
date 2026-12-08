@@ -510,6 +510,39 @@ impl Workspace {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn toggle_tab_drawer(
+        &mut self,
+        tab_idx: usize,
+        rows: u16,
+        cols: u16,
+        cwd: PathBuf,
+        scrollback_limit_bytes: usize,
+        host_terminal_theme: crate::terminal_theme::TerminalTheme,
+        host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
+        shell_config: crate::pane::PaneShellConfig<'_>,
+    ) -> std::io::Result<Option<NewPane>> {
+        let Some(tab_number) = self.tabs.get(tab_idx).map(|tab| tab.number) else {
+            return Err(std::io::Error::other("tab disappeared"));
+        };
+        let pane_number = self.next_public_pane_number;
+        let launch_env = self.launch_env_for_new_pane(tab_number, pane_number, Vec::new());
+        let new_pane = self.tabs[tab_idx].toggle_drawer(
+            rows,
+            cols,
+            cwd,
+            scrollback_limit_bytes,
+            host_terminal_theme,
+            host_terminal_appearance,
+            shell_config,
+            &launch_env,
+        )?;
+        if let Some(ref pane) = new_pane {
+            self.register_new_pane_with_number(pane.pane_id, pane_number);
+        }
+        Ok(new_pane)
+    }
+
     pub fn create_tab_argv_command(
         &mut self,
         rows: u16,
@@ -1211,6 +1244,9 @@ impl Workspace {
             panes,
             runtimes: HashMap::new(),
             zoomed: false,
+            drawer_pane: None,
+            drawer_hidden: false,
+            drawer_ratio: 0.30,
             events,
             render_notify,
             render_dirty,
@@ -1267,6 +1303,9 @@ impl Workspace {
             panes,
             runtimes: HashMap::new(),
             zoomed: false,
+            drawer_pane: None,
+            drawer_hidden: false,
+            drawer_ratio: 0.30,
             events,
             render_notify,
             render_dirty,

@@ -46,6 +46,9 @@ pub struct Tab {
     #[cfg(test)]
     pub runtimes: HashMap<PaneId, TerminalRuntime>,
     pub zoomed: bool,
+    pub drawer_pane: Option<PaneId>,
+    pub drawer_hidden: bool,
+    pub drawer_ratio: f32,
     pub events: mpsc::Sender<AppEvent>,
     pub(crate) render_notify: Arc<Notify>,
     pub(crate) render_dirty: Arc<RenderSignal>,
@@ -188,6 +191,9 @@ impl Tab {
                 #[cfg(test)]
                 runtimes: HashMap::new(),
                 zoomed: false,
+                drawer_pane: None,
+                drawer_hidden: false,
+                drawer_ratio: 0.30,
                 events,
                 render_notify,
                 render_dirty,
@@ -451,6 +457,9 @@ impl Tab {
             #[cfg(test)]
             runtimes: HashMap::new(),
             zoomed: false,
+            drawer_pane: None,
+            drawer_hidden: false,
+            drawer_ratio: 0.30,
             events,
             render_notify,
             render_dirty,
@@ -498,7 +507,72 @@ impl Tab {
         Ok(pane_id)
     }
 
+    pub fn toggle_drawer(
+        &mut self,
+        rows: u16,
+        cols: u16,
+        cwd: PathBuf,
+        scrollback_limit_bytes: usize,
+        host_terminal_theme: crate::terminal_theme::TerminalTheme,
+        host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
+        shell_config: crate::pane::PaneShellConfig<'_>,
+        launch_env: &PaneLaunchEnv,
+    ) -> std::io::Result<Option<NewPane>> {
+        if let Some(drawer_id) = self.drawer_pane {
+            if !self.panes.contains_key(&drawer_id) {
+                self.drawer_pane = None;
+                self.drawer_hidden = false;
+            } else if self.drawer_hidden {
+                self.layout.attach_bottom_drawer(drawer_id, self.drawer_ratio);
+                self.drawer_hidden = false;
+                self.zoomed = false;
+                return Ok(None);
+            } else if let Some(saved_ratio) = self.layout.detach_bottom_drawer(drawer_id) {
+                self.drawer_ratio = saved_ratio;
+                self.drawer_hidden = true;
+                self.zoomed = false;
+                return Ok(None);
+            } else {
+                // Drawer is the only visible pane; nothing else to reveal.
+                return Ok(None);
+            }
+        }
+        let drawer_id = PaneId::alloc();
+        let runtime = TerminalRuntime::spawn(
+            drawer_id,
+            rows,
+            cols,
+            cwd.clone(),
+            scrollback_limit_bytes,
+            host_terminal_theme,
+            host_terminal_appearance,
+            shell_config,
+            launch_env,
+            self.events.clone(),
+            self.render_notify.clone(),
+            self.render_dirty.clone(),
+        )?;
+        let terminal_id = TerminalId::alloc();
+        let terminal = TerminalState::new(terminal_id.clone(), cwd);
+        self.panes.insert(drawer_id, PaneState::new(terminal_id));
+        self.layout.attach_bottom_drawer(drawer_id, self.drawer_ratio);
+        self.drawer_pane = Some(drawer_id);
+        self.drawer_hidden = false;
+        self.zoomed = false;
+        Ok(Some(NewPane {
+            pane_id: drawer_id,
+            terminal,
+            runtime,
+        }))
+    }
+
     fn detach_pane(&mut self, pane_id: PaneId) -> Option<DetachedPane> {
+        if self.drawer_pane == Some(pane_id) && self.drawer_hidden {
+            let pane = self.panes.remove(&pane_id)?;
+            self.drawer_pane = None;
+            self.drawer_hidden = false;
+            return Some((pane_id, pane.attached_terminal_id));
+        }
         if self.layout.pane_count() <= 1 {
             return None;
         }
@@ -508,6 +582,10 @@ impl Tab {
         self.layout.close_pane(pane_id);
 
         let pane = self.panes.remove(&pane_id)?;
+        if self.drawer_pane == Some(pane_id) {
+            self.drawer_pane = None;
+            self.drawer_hidden = false;
+        }
         let terminal_id = pane.attached_terminal_id;
         self.zoomed = false;
         if let Some(next_root) = next_root {

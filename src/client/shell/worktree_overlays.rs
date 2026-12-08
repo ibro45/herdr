@@ -7,12 +7,16 @@ pub(super) fn render_worktree_create_overlay(
 ) -> Option<OverlayRender> {
     let popup = popup(b.area, 68, 12)?;
     let inner = panel(b, popup, p.accent, p.panel_bg)?;
+    let title = match create.launch_agent.as_deref() {
+        Some(agent) => format!("new worktree · {agent}"),
+        None => "new worktree".to_owned(),
+    };
     put_text(
         b,
         inner.x,
         inner.y,
         inner.width,
-        "new worktree",
+        &title,
         Style::default()
             .fg(p.text)
             .bg(p.panel_bg)
@@ -76,7 +80,11 @@ pub(super) fn render_worktree_create_overlay(
     button(
         b,
         *primary,
-        " ↵ create and open ",
+        if create.launch_agent.is_some() {
+            " ↵ create and run "
+        } else {
+            " ↵ create and open "
+        },
         Style::default()
             .fg(contrast(p))
             .bg(p.accent)

@@ -656,6 +656,18 @@
           "description": "Expand all folded Spaces in the unified sidebar. Unset by default."
         },
         {
+          "key": "keys.command_palette",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Open the fuzzy command palette for actions, plugins, and sidebar ops. Unset by default."
+        },
+        {
+          "key": "keys.toggle_drawer",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Toggle a persistent per-tab bottom terminal drawer. Unset by default."
+        },
+        {
           "key": "keys.focus_agent",
           "type": "keybinding",
           "default": "unset",

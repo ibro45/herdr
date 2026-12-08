@@ -171,6 +171,7 @@ mod tests {
             "tab.rename",
             "tab.move",
             "tab.close",
+            "tab.toggle_drawer",
             "layout.apply",
             "layout.set_split_ratio",
             "agent.rename",
