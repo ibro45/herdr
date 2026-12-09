@@ -113,6 +113,115 @@ impl AgentSessionRef {
     }
 }
 
+/// Best-effort last modification time (Unix seconds) of the agent's on-disk
+/// session transcript for `session_ref`. Used once on session restore / handoff
+/// so idle agents display their real last interaction age rather than reopen time.
+pub(crate) fn session_last_activity_secs(
+    agent: &str,
+    session_ref: &AgentSessionRef,
+) -> Option<u64> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    session_last_activity_secs_in_home(agent, session_ref, home.as_deref())
+}
+
+fn file_mtime_secs(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_secs())
+}
+
+fn find_codex_session_mtime(sessions_root: &Path, id: &str) -> Option<u64> {
+    let suffix = format!("{id}.jsonl");
+    let years = std::fs::read_dir(sessions_root).ok()?;
+    for year in years.flatten() {
+        let Ok(months) = std::fs::read_dir(year.path()) else {
+            continue;
+        };
+        for month in months.flatten() {
+            let Ok(days) = std::fs::read_dir(month.path()) else {
+                continue;
+            };
+            for day in days.flatten() {
+                let Ok(files) = std::fs::read_dir(day.path()) else {
+                    continue;
+                };
+                for file in files.flatten() {
+                    if file
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.ends_with(&suffix))
+                    {
+                        if let Some(secs) = file_mtime_secs(&file.path()) {
+                            return Some(secs);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn session_last_activity_secs_in_home(
+    agent: &str,
+    session_ref: &AgentSessionRef,
+    home: Option<&Path>,
+) -> Option<u64> {
+    if session_ref.kind == AgentSessionRefKind::Path {
+        return file_mtime_secs(Path::new(&session_ref.value));
+    }
+    let home = home?;
+    let id = session_ref.value.trim();
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        return None;
+    }
+    match agent.to_ascii_lowercase().as_str() {
+        "agy" | "antigravity" | "antigravity_cli" => {
+            for base in [
+                home.join(".gemini/antigravity-cli/brain"),
+                home.join(".gemini/antigravity/brain"),
+            ] {
+                let candidate = base.join(id).join(".system_generated/logs/transcript.jsonl");
+                if let Some(secs) = file_mtime_secs(&candidate) {
+                    return Some(secs);
+                }
+            }
+            None
+        }
+        "claude" | "claude-code" => {
+            let filename = format!("{id}.jsonl");
+            let projects = std::fs::read_dir(home.join(".claude/projects")).ok()?;
+            for entry in projects.flatten() {
+                let candidate = entry.path().join(&filename);
+                if let Some(secs) = file_mtime_secs(&candidate) {
+                    return Some(secs);
+                }
+            }
+            None
+        }
+        "codex" | "bodex" | "podex" => {
+            if let Some(secs) = find_codex_session_mtime(&home.join(".codex/sessions"), id) {
+                return Some(secs);
+            }
+            if let Ok(accounts) = std::fs::read_dir(home.join(".config/codex-accounts")) {
+                for account in accounts.flatten() {
+                    if let Some(secs) =
+                        find_codex_session_mtime(&account.path().join("sessions"), id)
+                    {
+                        return Some(secs);
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 pub fn session_ref_from_report(
     source: &str,
     agent: &str,
@@ -950,5 +1059,55 @@ mod tests {
             &AgentSessionRef::path(&agy_session).unwrap()
         )
         .is_none());
+    }
+
+    #[test]
+    fn session_last_activity_secs_reads_claude_codex_and_agy_transcripts() {
+        let home = std::env::temp_dir().join(format!(
+            "herdr-session-mtime-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+
+        let agy_file =
+            home.join(".gemini/antigravity-cli/brain/agy-123/.system_generated/logs/transcript.jsonl");
+        std::fs::create_dir_all(agy_file.parent().unwrap()).unwrap();
+        std::fs::write(&agy_file, "{}\n").unwrap();
+
+        let claude_file = home.join(".claude/projects/-tmp-repo/claude-456.jsonl");
+        std::fs::create_dir_all(claude_file.parent().unwrap()).unwrap();
+        std::fs::write(&claude_file, "{}\n").unwrap();
+
+        let codex_file =
+            home.join(".codex/sessions/2026/12/09/rollout-2026-12-09T12-00-00-codex-789.jsonl");
+        std::fs::create_dir_all(codex_file.parent().unwrap()).unwrap();
+        std::fs::write(&codex_file, "{}\n").unwrap();
+
+        assert!(session_last_activity_secs_in_home(
+            "agy",
+            &AgentSessionRef::id("agy-123").unwrap(),
+            Some(&home),
+        )
+        .is_some());
+        assert!(session_last_activity_secs_in_home(
+            "claude",
+            &AgentSessionRef::id("claude-456").unwrap(),
+            Some(&home),
+        )
+        .is_some());
+        assert!(session_last_activity_secs_in_home(
+            "codex",
+            &AgentSessionRef::id("codex-789").unwrap(),
+            Some(&home),
+        )
+        .is_some());
+        assert!(session_last_activity_secs_in_home(
+            "claude",
+            &AgentSessionRef::id("missing-id").unwrap(),
+            Some(&home),
+        )
+        .is_none());
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

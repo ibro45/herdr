@@ -226,15 +226,24 @@ pub(crate) fn resolved_token_spans(
         }
     }
 
+    let trailing_elapsed = visible_indices.len() > 1
+        && visible_indices
+            .last()
+            .is_some_and(|&index| matches!(resolved[index].kind, ResolvedTokenKind::StateElapsed(_)));
     let mut spans = Vec::new();
     for (position, index) in visible_indices.iter().copied().enumerate() {
         let token = &resolved[index];
         if position > 0 {
             let previous = &resolved[visible_indices[position - 1]];
-            spans.push(Span::styled(
-                tokens::separator(previous, token),
-                Style::default().fg(palette.overlay0),
-            ));
+            if trailing_elapsed && position + 1 == visible_indices.len() && remaining > 0 {
+                let sep_w = display_width(tokens::separator(previous, token));
+                spans.push(Span::raw(" ".repeat(sep_w + remaining)));
+            } else {
+                spans.push(Span::styled(
+                    tokens::separator(previous, token),
+                    Style::default().fg(palette.overlay0),
+                ));
+            }
         }
         match &token.kind {
             ResolvedTokenKind::StateIcon => spans.push(Span::styled(
@@ -251,7 +260,7 @@ pub(crate) fn resolved_token_spans(
             )),
             ResolvedTokenKind::StateElapsed(text) => spans.push(Span::styled(
                 text.clone(),
-                apply_token_style(secondary_style, token.style),
+                apply_token_style(Style::default().fg(palette.overlay0), token.style),
             )),
             ResolvedTokenKind::Machine(text)
             | ResolvedTokenKind::Tab(text)

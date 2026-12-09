@@ -473,12 +473,18 @@ pub(crate) fn render_sidebar(
             }
             let rect = Rect::new(body.x, y, content_width, height);
             let indent = content_width.min(if entry.indented { 3 } else { 1 });
-            let nested = Rect::new(rect.x + indent, y, content_width - indent, height);
+            let pinned = state.pinned_panes.contains(&row.pane_id);
+            let nested = Rect::new(
+                rect.x + indent,
+                y,
+                (content_width - indent).saturating_sub(if pinned { 2 } else { 0 }),
+                height,
+            );
             if row.focused {
                 render_pane_highlight(buffer, rect, indent, palette);
             }
             super::super::agent_sidebar::render_agent_row(buffer, nested, row, config);
-            if state.pinned_panes.contains(&row.pane_id) {
+            if pinned {
                 render_pin_badge(buffer, rect, palette);
             }
             if cursor {

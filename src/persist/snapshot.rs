@@ -111,6 +111,8 @@ pub struct PaneSnapshot {
     pub agent_resume: Option<PaneAgentResumeSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_argv: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_agent_state_changed_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,6 +380,8 @@ fn capture_tab(
                 agent: resume.agent.clone(),
                 argv: resume.argv.clone(),
             });
+        let last_agent_state_changed_at =
+            terminal.and_then(|terminal| terminal.last_agent_state_changed_at);
         panes.insert(
             id.raw(),
             PaneSnapshot {
@@ -388,6 +392,7 @@ fn capture_tab(
                 agent_session,
                 agent_resume,
                 launch_argv,
+                last_agent_state_changed_at,
             },
         );
     }
@@ -707,6 +712,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                last_agent_state_changed_at: None,
             },
         );
         panes.insert(
@@ -719,6 +725,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                last_agent_state_changed_at: None,
             },
         );
 
@@ -1405,6 +1412,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                last_agent_state_changed_at: None,
             },
         );
         panes.insert(
@@ -1419,6 +1427,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                last_agent_state_changed_at: None,
             },
         );
 

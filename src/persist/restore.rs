@@ -538,6 +538,7 @@ fn restore_tab(
             .and_then(|pane| pane.managed_agent_kind.as_deref())
             .and_then(crate::detect::parse_canonical_agent_label);
         let saved_launch_argv = saved_pane.and_then(|p| p.launch_argv.clone());
+        let saved_state_changed_at = saved_pane.and_then(|p| p.last_agent_state_changed_at);
         let saved_agent_session = saved_pane.and_then(|p| p.agent_session.as_ref());
         let saved_agent_resume = saved_pane.and_then(saved_reported_resume);
         let saved_history =
@@ -584,6 +585,10 @@ fn restore_tab(
         let handoff_agent_state = imported_runtime
             .as_ref()
             .and_then(|imported| imported.state.agent_state.clone());
+        #[cfg(unix)]
+        let handoff_state_changed_at = imported_runtime
+            .as_ref()
+            .and_then(|imported| imported.state.last_agent_state_changed_at);
         let pending_native_agent_restore = if was_imported {
             None
         } else {
@@ -597,7 +602,15 @@ fn restore_tab(
                 terminal.set_manual_label(label);
             }
             if let Some(session) = restored_agent_session {
+                terminal.last_agent_state_changed_at = saved_state_changed_at.or_else(|| {
+                    crate::agent_resume::session_last_activity_secs(
+                        &session.agent,
+                        &session.session_ref,
+                    )
+                });
                 terminal.set_persisted_agent_session(session);
+            } else {
+                terminal.last_agent_state_changed_at = saved_state_changed_at;
             }
             if let Some(resume) = restored_agent_resume {
                 terminal.restore_reported_resume(resume);
@@ -728,6 +741,37 @@ fn restore_tab(
                 #[cfg(unix)]
                 if let Some(agent_state) = handoff_agent_state {
                     terminal.restore_handoff_agent_state(agent_state);
+                }
+                #[cfg(unix)]
+                if terminal.last_agent_state_changed_at.is_none() {
+                    terminal.last_agent_state_changed_at = handoff_state_changed_at;
+                }
+                if terminal.last_agent_state_changed_at.is_none() {
+                    terminal.last_agent_state_changed_at = saved_state_changed_at;
+                }
+                if matches!(terminal.state, AgentState::Idle | AgentState::Unknown) {
+                    let disk_activity = terminal
+                        .hook_authority
+                        .as_ref()
+                        .and_then(|auth| {
+                            auth.session_ref.as_ref().and_then(|session_ref| {
+                                crate::agent_resume::session_last_activity_secs(
+                                    &auth.agent_label,
+                                    session_ref,
+                                )
+                            })
+                        })
+                        .or_else(|| {
+                            terminal.persisted_agent_session.as_ref().and_then(|session| {
+                                crate::agent_resume::session_last_activity_secs(
+                                    &session.agent,
+                                    &session.session_ref,
+                                )
+                            })
+                        });
+                    if let Some(disk_secs) = disk_activity {
+                        terminal.last_agent_state_changed_at = Some(disk_secs);
+                    }
                 }
                 panes.insert(*id, PaneState::new(terminal_id.clone()));
                 terminal_runtimes.insert(terminal_id, runtime);
@@ -1560,6 +1604,7 @@ mod tests {
                             }),
                             agent_resume: None,
                             launch_argv: None,
+                            last_agent_state_changed_at: None,
                         },
                     )]),
                     zoomed: false,
@@ -1642,6 +1687,7 @@ mod tests {
                                 agent_session: None,
                                 agent_resume: None,
                                 launch_argv: None,
+                                last_agent_state_changed_at: None,
                             },
                         ),
                         (
@@ -1654,6 +1700,7 @@ mod tests {
                                 agent_session: None,
                                 agent_resume: None,
                                 launch_argv: None,
+                                last_agent_state_changed_at: None,
                             },
                         ),
                     ]),
@@ -1708,6 +1755,7 @@ mod tests {
                     agent_session: None,
                     agent_resume: None,
                     launch_argv: None,
+                    last_agent_state_changed_at: None,
                 },
             )
         };
@@ -1724,6 +1772,7 @@ mod tests {
             }),
             agent_resume: None,
             launch_argv: None,
+            last_agent_state_changed_at: None,
         };
         let snapshot = SessionSnapshot {
             version: super::super::snapshot::SNAPSHOT_VERSION,
@@ -1876,6 +1925,7 @@ mod tests {
                             }),
                             agent_resume: None,
                             launch_argv: None,
+                            last_agent_state_changed_at: None,
                         },
                     )]),
                     zoomed: false,
@@ -2182,6 +2232,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                last_agent_state_changed_at: None,
             },
         );
         let mut history = SessionHistorySnapshot {

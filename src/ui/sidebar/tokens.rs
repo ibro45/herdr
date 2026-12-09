@@ -701,4 +701,49 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             ]
         );
     }
+
+    #[test]
+    fn trailing_state_elapsed_right_aligns_without_middot() {
+        let config: AgentsSidebarConfig = toml::from_str(
+            r#"rows = [["state_icon", "terminal_title_stripped", "state_elapsed"]]"#,
+        )
+        .unwrap();
+        let mut entry = entry();
+        entry.terminal_title_stripped = Some("Work".into());
+        let mut ctx = context(&entry);
+        ctx.state_elapsed = Some("4m");
+        let rows = agent_rows(&config, ctx, "idle");
+        let theme = ratatui::style::Style::default();
+        let spans = super::super::resolved_token_spans(
+            &rows[0],
+            ("●", theme),
+            theme,
+            theme,
+            theme,
+            theme,
+            &super::super::Palette::catppuccin(),
+            16,
+        );
+        let rendered: String = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert_eq!(rendered, "● Work        4m");
+        assert!(!rendered.contains('·'));
+
+        entry.terminal_title_stripped = Some("Very long agent session title".into());
+        let mut ctx = context(&entry);
+        ctx.state_elapsed = Some("4m");
+        let rows = agent_rows(&config, ctx, "idle");
+        let spans = super::super::resolved_token_spans(
+            &rows[0],
+            ("●", theme),
+            theme,
+            theme,
+            theme,
+            theme,
+            &super::super::Palette::catppuccin(),
+            16,
+        );
+        let rendered: String = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert!(rendered.ends_with("… 4m"), "{rendered:?}");
+        assert!(!rendered.contains('·'));
+    }
 }

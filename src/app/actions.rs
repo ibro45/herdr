@@ -1762,10 +1762,40 @@ impl AppState {
             self.next_agent_state_change_seq += 1;
             if let Some(terminal) = self.terminals.get_mut(&terminal_id) {
                 terminal.last_agent_state_change_seq = Some(self.next_agent_state_change_seq);
-                terminal.last_agent_state_changed_at = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()
-                    .map(|duration| duration.as_secs());
+                let is_initial_idle = change.previous_state == AgentState::Unknown
+                    && change.state == AgentState::Idle;
+                if !is_initial_idle {
+                    terminal.last_agent_state_changed_at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .map(|duration| duration.as_secs());
+                } else if terminal.last_agent_state_changed_at.is_none() {
+                    let seeded = terminal
+                        .hook_authority
+                        .as_ref()
+                        .and_then(|auth| {
+                            auth.session_ref.as_ref().and_then(|session_ref| {
+                                crate::agent_resume::session_last_activity_secs(
+                                    &auth.agent_label,
+                                    session_ref,
+                                )
+                            })
+                        })
+                        .or_else(|| {
+                            terminal.persisted_agent_session.as_ref().and_then(|session| {
+                                crate::agent_resume::session_last_activity_secs(
+                                    &session.agent,
+                                    &session.session_ref,
+                                )
+                            })
+                        });
+                    terminal.last_agent_state_changed_at = seeded.or_else(|| {
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()
+                            .map(|duration| duration.as_secs())
+                    });
+                }
                 terminal.last_agent_completion_seq = (!suppress_completion
                     && is_completion_transition(&change))
                 .then_some(self.next_agent_state_change_seq);

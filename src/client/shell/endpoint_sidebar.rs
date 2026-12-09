@@ -602,8 +602,20 @@ pub(super) fn render_expanded(
                                 buffer, rect, indent, palette,
                             );
                         }
-                        super::agent_sidebar::render_agent_row(buffer, nested, agent_row, config);
-                        if endpoint_active && state.pinned_panes.contains(&agent_row.pane_id) {
+                        let pinned = endpoint_active && state.pinned_panes.contains(&agent_row.pane_id);
+                        let render_nested = Rect::new(
+                            nested.x,
+                            nested.y,
+                            nested.width.saturating_sub(if pinned { 2 } else { 0 }),
+                            nested.height,
+                        );
+                        super::agent_sidebar::render_agent_row(
+                            buffer,
+                            render_nested,
+                            agent_row,
+                            config,
+                        );
+                        if pinned {
                             unified_sidebar::render_pin_badge(buffer, rect, palette);
                         }
                         hits.endpoint_agents.push((
