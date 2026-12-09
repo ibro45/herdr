@@ -12,8 +12,10 @@ pub(super) enum ClientCommandPaletteAction {
     },
     TogglePinFocusedPane,
     ToggleSettleFocusedPane,
-    NewAgentInWorktree(&'static str),
+    NewAgentInWorktree(String),
     ReuseLastWorktree,
+    ReviewDiff,
+    FocusTarget(ClientNavigatorTarget),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,10 +169,14 @@ fn shortcut_for_action(keybinds: &LiveKeybindConfig, action: KeybindAction) -> O
 
 pub(super) fn build_command_palette_items(
     snapshot: Option<&ClientShellSnapshot>,
+    endpoints: &[ClientShellEndpoint],
+    active_endpoint_id: &ClientEndpointId,
     keybinds: &LiveKeybindConfig,
     focused_pinned: bool,
     focused_settled: bool,
     last_worktree_label: Option<&str>,
+    worktree_agents: &[String],
+    git_diff_command: Option<&str>,
 ) -> Vec<ClientCommandPaletteItem> {
     let mut items = Vec::new();
     let keybind_item = |category: &'static str, label: &str, action: KeybindAction| {
@@ -237,18 +243,17 @@ pub(super) fn build_command_palette_items(
 
     // Worktrees & quick agent launches
     items.push(keybind_item("worktree", "New worktree", KeybindAction::NewWorktree));
-    items.push(ClientCommandPaletteItem {
-        label: "New Claude in worktree".to_owned(),
-        category: "worktree",
-        shortcut: None,
-        action: ClientCommandPaletteAction::NewAgentInWorktree("claude"),
-    });
-    items.push(ClientCommandPaletteItem {
-        label: "New Codex in worktree".to_owned(),
-        category: "worktree",
-        shortcut: None,
-        action: ClientCommandPaletteAction::NewAgentInWorktree("codex"),
-    });
+    for agent in worktree_agents {
+        let trimmed = agent.trim();
+        if !trimmed.is_empty() {
+            items.push(ClientCommandPaletteItem {
+                label: format!("New {trimmed} in worktree"),
+                category: "worktree",
+                shortcut: None,
+                action: ClientCommandPaletteAction::NewAgentInWorktree(trimmed.to_owned()),
+            });
+        }
+    }
     items.push(keybind_item("worktree", "Open worktree...", KeybindAction::OpenWorktree));
     items.push(ClientCommandPaletteItem {
         label: match last_worktree_label {
@@ -260,6 +265,26 @@ pub(super) fn build_command_palette_items(
         action: ClientCommandPaletteAction::ReuseLastWorktree,
     });
     items.push(keybind_item("worktree", "Delete worktree checkout...", KeybindAction::RemoveWorktree));
+
+    if let Some(cmd_id) = git_diff_command.map(str::trim).filter(|id| !id.is_empty()) {
+        let shortcut = snapshot.and_then(|snap| {
+            snap.commands
+                .iter()
+                .find(|cmd| cmd.command_id == cmd_id)
+                .and_then(|cmd| {
+                    cmd.binding_labels
+                        .first()
+                        .cloned()
+                        .or_else(|| (!cmd.binding_label.is_empty()).then(|| cmd.binding_label.clone()))
+                })
+        });
+        items.push(ClientCommandPaletteItem {
+            label: "Review diff".to_owned(),
+            category: "review",
+            shortcut,
+            action: ClientCommandPaletteAction::ReviewDiff,
+        });
+    }
 
     // Configured commands & plugin actions from the active server snapshot
     if let Some(snapshot) = snapshot {
@@ -300,6 +325,96 @@ pub(super) fn build_command_palette_items(
     items.push(keybind_item("herdr", "Keybinds", KeybindAction::Help));
     items.push(keybind_item("herdr", "Detach", KeybindAction::Detach));
 
+    // Unified Go-To: spaces & agents across all online endpoints
+    let multi_endpoint = endpoints.len() > 1;
+    let endpoint_snapshots: Vec<(ClientEndpointId, Option<&str>, &ClientShellSnapshot)> = if endpoints.is_empty() {
+        snapshot
+            .map(|snap| vec![(active_endpoint_id.clone(), None, snap)])
+            .unwrap_or_default()
+    } else {
+        endpoints
+            .iter()
+            .filter(|ep| ep.status == ClientEndpointStatus::Online)
+            .filter_map(|ep| {
+                let snap = if ep.endpoint_id == *active_endpoint_id {
+                    snapshot.or(ep.snapshot.as_deref())
+                } else {
+                    ep.snapshot.as_deref()
+                }?;
+                Some((
+                    ep.endpoint_id.clone(),
+                    multi_endpoint.then_some(ep.label.as_str()),
+                    snap,
+                ))
+            })
+            .collect()
+    };
+    for (endpoint_id, machine, snap) in endpoint_snapshots {
+        for ws in &snap.workspaces {
+            let mut label = ws.label.clone();
+            if let Some(branch) = ws.branch.as_deref().filter(|b| !b.is_empty() && *b != ws.label) {
+                label.push_str(" (");
+                label.push_str(branch);
+                label.push(')');
+            }
+            if let Some(host) = machine {
+                label = format!("{host} / {label}");
+            }
+            items.push(ClientCommandPaletteItem {
+                label,
+                category: "space",
+                shortcut: None,
+                action: ClientCommandPaletteAction::FocusTarget(ClientNavigatorTarget::Workspace {
+                    endpoint_id: endpoint_id.clone(),
+                    workspace_id: ws.workspace_id.clone(),
+                }),
+            });
+        }
+        for agent in &snap.agents {
+            let ws_label = snap
+                .workspaces
+                .iter()
+                .find(|ws| ws.workspace_id == agent.workspace_id)
+                .map(|ws| ws.label.as_str())
+                .unwrap_or("");
+            let title = agent
+                .terminal_title_stripped
+                .as_deref()
+                .or(agent.title.as_deref())
+                .or(agent.name.as_deref())
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or(ws_label);
+            let agent_name = agent
+                .display_agent
+                .as_deref()
+                .or(agent.agent.as_deref())
+                .unwrap_or("agent");
+            let status_tag = match agent.agent_status {
+                crate::api::schema::AgentStatus::Blocked => Some("blocked"),
+                crate::api::schema::AgentStatus::Working => Some("working"),
+                crate::api::schema::AgentStatus::Done => Some("done"),
+                _ => None,
+            };
+            let mut label = if title == ws_label || ws_label.is_empty() {
+                format!("{title} · {agent_name}")
+            } else {
+                format!("{title} · {ws_label} · {agent_name}")
+            };
+            if let Some(host) = machine {
+                label = format!("{host} / {label}");
+            }
+            items.push(ClientCommandPaletteItem {
+                label,
+                category: "agent",
+                shortcut: status_tag.map(str::to_owned),
+                action: ClientCommandPaletteAction::FocusTarget(ClientNavigatorTarget::Pane {
+                    endpoint_id: endpoint_id.clone(),
+                    pane_id: agent.pane_id.clone(),
+                }),
+            });
+        }
+    }
+
     items
 }
 
@@ -324,10 +439,14 @@ impl ClientShellState {
             });
         let items = build_command_palette_items(
             self.snapshot.as_deref(),
+            &self.endpoints,
+            &self.active_endpoint_id,
             &self.config.keybinds,
             focused_pinned,
             focused_settled,
             last_worktree_label.as_deref(),
+            &self.config.worktree_agents,
+            self.config.git_diff_command.as_deref(),
         );
         self.overlay = Some(ClientShellOverlay::CommandPalette(
             ClientCommandPaletteOverlay {
@@ -437,11 +556,86 @@ impl ClientShellState {
                 }
             }
             ClientCommandPaletteAction::NewAgentInWorktree(agent) => {
-                self.begin_agent_worktree_create(agent, outcome);
+                self.begin_agent_worktree_create(&agent, outcome);
             }
             ClientCommandPaletteAction::ReuseLastWorktree => {
                 self.reuse_last_worktree(outcome);
             }
+            ClientCommandPaletteAction::ReviewDiff => {
+                if let Some(command_id) = self.config.git_diff_command.clone() {
+                    if !self.invoke_configured_command(&command_id, outcome) {
+                        self.set_endpoint_error(
+                            "Configured ui.git_diff_command is not available on this endpoint",
+                        );
+                    }
+                }
+            }
+            ClientCommandPaletteAction::FocusTarget(target) => match target {
+                ClientNavigatorTarget::Machine { endpoint_id } => {
+                    self.activate_endpoint(endpoint_id, outcome);
+                }
+                ClientNavigatorTarget::Workspace {
+                    endpoint_id,
+                    workspace_id,
+                } => {
+                    self.focus_or_activate(
+                        endpoint_id,
+                        ClientEndpointFocusTarget::Workspace(workspace_id),
+                        outcome,
+                    );
+                }
+                ClientNavigatorTarget::Pane {
+                    endpoint_id,
+                    pane_id,
+                } => {
+                    self.focus_or_activate(
+                        endpoint_id,
+                        ClientEndpointFocusTarget::Pane(pane_id),
+                        outcome,
+                    );
+                }
+            },
+        }
+    }
+
+    pub(super) fn invoke_configured_command(
+        &mut self,
+        command_id: &str,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return false;
+        };
+        let Some(command) = snapshot
+            .commands
+            .iter()
+            .find(|cmd| cmd.command_id == command_id)
+        else {
+            return false;
+        };
+        let action = command.action;
+        let params = crate::api::schema::CommandInvokeParams {
+            command_id: command.command_id.clone(),
+            workspace_id: snapshot.focused_workspace_id.clone(),
+            tab_id: snapshot.focused_tab_id.clone(),
+            pane_id: snapshot.focused_pane_id.clone(),
+            selection: None,
+        };
+        if action == crate::protocol::ClientShellCommandAction::Popup {
+            self.popup_pending = true;
+            self.popup_pending_deadline = None;
+            if !self.push_endpoint_method_with_kind(
+                crate::api::schema::Method::CommandInvoke(params),
+                PendingEndpointKind::PopupCommand,
+                outcome,
+            ) {
+                self.popup_pending = false;
+                return false;
+            }
+            true
+        } else {
+            self.push_endpoint_method(crate::api::schema::Method::CommandInvoke(params), outcome);
+            true
         }
     }
 
@@ -590,12 +784,17 @@ mod tests {
         let snapshot = test_snapshot();
         let config = crate::config::Config::default();
         let keybinds = ClientShellConfig::from_config(&config).keybinds;
+        let worktree_agents = vec!["claude".to_owned(), "bodex".to_owned(), "agy".to_owned()];
         let items = build_command_palette_items(
             Some(&snapshot),
+            &[],
+            &ClientEndpointId::Local,
             &keybinds,
             false,
             false,
             Some("feat-auth"),
+            &worktree_agents,
+            Some("reviewr"),
         );
 
         let drawer = filtered_command_palette_indices(&items, "drw");
@@ -603,19 +802,27 @@ mod tests {
         assert!(items[drawer[0]].label.to_lowercase().contains("drawer"));
 
         let claude_wt = filtered_command_palette_indices(&items, "claude wt");
-        assert!(claude_wt.is_empty() || items[claude_wt[0]].label.contains("Claude"));
-        let claude_worktree = filtered_command_palette_indices(&items, "claude work");
+        assert!(claude_wt.is_empty() || items[claude_wt[0]].label.contains("claude"));
+        let bodex_worktree = filtered_command_palette_indices(&items, "bodex work");
         assert_eq!(
-            items[claude_worktree[0]].action,
-            ClientCommandPaletteAction::NewAgentInWorktree("claude")
+            items[bodex_worktree[0]].action,
+            ClientCommandPaletteAction::NewAgentInWorktree("bodex".into())
         );
 
         let custom = filtered_command_palette_indices(&items, "reviewr");
-        assert_eq!(custom.len(), 1);
+        assert!(!custom.is_empty());
         assert!(matches!(
             items[custom[0]].action,
             ClientCommandPaletteAction::Command { ref command_id, .. } if command_id == "reviewr"
         ));
+
+        let space_match = filtered_command_palette_indices(&items, "feat-auth");
+        assert!(space_match.iter().any(|&idx| matches!(
+            items[idx].action,
+            ClientCommandPaletteAction::FocusTarget(ClientNavigatorTarget::Workspace {
+                ref workspace_id, ..
+            }) if workspace_id == "ws_wt"
+        )));
     }
 
     #[test]

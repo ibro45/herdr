@@ -405,7 +405,7 @@ pub(super) fn render_agent_row(
     rect: Rect,
     row: &AgentRow,
     config: &ClientShellConfig,
-) {
+) -> Option<Rect> {
     let palette = &config.palette;
     let row_style = if row.focused {
         Style::default().bg(palette.active_row_bg)
@@ -435,6 +435,7 @@ pub(super) fn render_agent_row(
     } else {
         row.rows.clone()
     };
+    let mut git_diff_rect = None;
     for (index, tokens) in rows.iter().take(rect.height as usize).enumerate() {
         let indent = if index == 0 { 1 } else { 3 };
         let width = rect.width.saturating_sub(indent as u16) as usize;
@@ -449,7 +450,7 @@ pub(super) fn render_agent_row(
         };
         let custom_style = secondary;
         let render_tokens = |tokens: &[crate::ui::ResolvedToken], width| {
-            crate::ui::resolved_token_spans(
+            crate::ui::resolved_token_spans_with_git_diff_range(
                 tokens,
                 icon,
                 status_style,
@@ -461,34 +462,44 @@ pub(super) fn render_agent_row(
             )
         };
         let mut spans = vec![Span::raw(" ".repeat(indent))];
-        if row.unified && index > 0 {
-            spans.extend(aligned_metadata(tokens, width, render_tokens));
+        let (row_spans, diff_range) = if row.unified && index > 0 {
+            aligned_metadata_with_diff(tokens, width, render_tokens)
         } else {
-            spans.extend(render_tokens(tokens, width));
+            render_tokens(tokens, width)
+        };
+        if let Some((start, len)) = diff_range {
+            git_diff_rect = Some(Rect::new(
+                rect.x.saturating_add((indent + start) as u16),
+                rect.y + index as u16,
+                len as u16,
+                1,
+            ));
         }
+        spans.extend(row_spans);
         Paragraph::new(Line::from(spans)).style(row_style).render(
             Rect::new(rect.x, rect.y + index as u16, rect.width, 1),
             buffer,
         );
     }
+    git_diff_rect
 }
 
-fn aligned_metadata(
+fn aligned_metadata_with_diff(
     tokens: &[crate::ui::ResolvedToken],
     width: usize,
-    render: impl Fn(&[crate::ui::ResolvedToken], usize) -> Vec<Span<'static>>,
-) -> Vec<Span<'static>> {
+    render: impl Fn(&[crate::ui::ResolvedToken], usize) -> (Vec<Span<'static>>, Option<(usize, usize)>),
+) -> (Vec<Span<'static>>, Option<(usize, usize)>) {
     let Some((token, left)) = tokens
         .split_last()
         .filter(|(token, _)| matches!(token.kind, crate::ui::ResolvedTokenKind::Agent(_)))
     else {
         return render(tokens, width);
     };
-    let launcher = render(std::slice::from_ref(token), width);
+    let (launcher, _) = render(std::slice::from_ref(token), width);
     let launcher_width = launcher.iter().map(Span::width).sum::<usize>();
     let left_limit = width.saturating_sub(launcher_width + 2 * usize::from(launcher_width > 0));
-    let mut spans = if left.is_empty() || left_limit == 0 {
-        Vec::new()
+    let (mut spans, diff_range) = if left.is_empty() || left_limit == 0 {
+        (Vec::new(), None)
     } else {
         render(left, left_limit)
     };
@@ -499,7 +510,7 @@ fn aligned_metadata(
         ));
         spans.extend(launcher);
     }
-    spans
+    (spans, diff_range)
 }
 
 fn put_text(buffer: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: Style) {

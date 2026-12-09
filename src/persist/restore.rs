@@ -385,7 +385,12 @@ fn restore_workspace(
             tab.number = public_tab_number;
         }
         next_public_tab_number = next_public_tab_number.max(tab.number + 1);
-        for pane_id in tab.layout.pane_ids() {
+        for pane_id in tab
+            .layout
+            .pane_ids()
+            .into_iter()
+            .chain(tab.drawer_pane.filter(|_| tab.drawer_hidden))
+        {
             let public_number = public_pane_numbers_by_old_raw
                 .get(
                     &reverse_id_map
@@ -500,12 +505,25 @@ fn restore_tab(
     imported_panes: &mut HashMap<u32, crate::handoff_runtime::ImportedHandoffRuntime>,
     public_pane_ids_by_old_raw: &HashMap<u32, String>,
 ) -> RestoreFailures<Option<RestoredTab>> {
-    let (node, id_map) = restore_node_remapped(&snap.layout);
-    let reverse_id_map: HashMap<PaneId, u32> = id_map
+    let (node, mut id_map) = restore_node_remapped(&snap.layout);
+    let mut reverse_id_map: HashMap<PaneId, u32> = id_map
         .iter()
         .map(|(&old_id, &new_id)| (new_id, old_id))
         .collect();
-    let pane_ids = collect_pane_ids(&node);
+    let mut pane_ids = collect_pane_ids(&node);
+    let hidden_drawer_id = snap.drawer_pane.and_then(|old_drawer_raw| {
+        if id_map.contains_key(&old_drawer_raw)
+            || !snap.drawer_hidden
+            || !snap.panes.contains_key(&old_drawer_raw)
+        {
+            return None;
+        }
+        let new_drawer_id = PaneId::alloc();
+        id_map.insert(old_drawer_raw, new_drawer_id);
+        reverse_id_map.insert(new_drawer_id, old_drawer_raw);
+        pane_ids.push(new_drawer_id);
+        Some(new_drawer_id)
+    });
 
     let mut panes = HashMap::new();
     let mut terminals = Vec::new();
@@ -833,6 +851,18 @@ fn restore_tab(
         return (None, failed_imports);
     };
     let layout = TileLayout::from_saved(node, focus);
+    let restored_drawer_pane = snap
+        .drawer_pane
+        .and_then(|old_id| id_map.get(&old_id).copied())
+        .filter(|pane_id| panes.contains_key(pane_id));
+    let restored_drawer_hidden = restored_drawer_pane.is_some()
+        && hidden_drawer_id.is_some()
+        && restored_drawer_pane == hidden_drawer_id;
+    let restored_drawer_ratio = snap
+        .drawer_ratio
+        .filter(|ratio| ratio.is_finite())
+        .map(|ratio| ratio.clamp(0.15, 0.6))
+        .unwrap_or(0.30);
 
     (
         Some((
@@ -845,9 +875,9 @@ fn restore_tab(
                 #[cfg(test)]
                 runtimes: HashMap::new(),
                 zoomed: snap.zoomed,
-                drawer_pane: None,
-                drawer_hidden: false,
-                drawer_ratio: 0.30,
+                drawer_pane: restored_drawer_pane,
+                drawer_hidden: restored_drawer_hidden,
+                drawer_ratio: restored_drawer_ratio,
                 events: runtime_context.events.clone(),
                 render_notify: runtime_context.render_notify.clone(),
                 render_dirty: runtime_context.render_dirty.clone(),
@@ -1610,6 +1640,9 @@ mod tests {
                     zoomed: false,
                     focused: Some(0),
                     root_pane: Some(0),
+                    drawer_pane: None,
+                    drawer_hidden: false,
+                    drawer_ratio: None,
                 }],
                 active_tab: 0,
             }],
@@ -1707,6 +1740,9 @@ mod tests {
                     zoomed: false,
                     focused: Some(10),
                     root_pane: Some(10),
+                    drawer_pane: None,
+                    drawer_hidden: false,
+                    drawer_ratio: None,
                 }],
                 active_tab: 0,
             }],
@@ -1793,6 +1829,9 @@ mod tests {
                         zoomed: false,
                         focused: Some(10),
                         root_pane: Some(10),
+                        drawer_pane: None,
+                        drawer_hidden: false,
+                        drawer_ratio: None,
                     },
                     TabSnapshot {
                         custom_name: None,
@@ -1801,6 +1840,9 @@ mod tests {
                         zoomed: false,
                         focused: Some(11),
                         root_pane: Some(11),
+                        drawer_pane: None,
+                        drawer_hidden: false,
+                        drawer_ratio: None,
                     },
                     TabSnapshot {
                         custom_name: None,
@@ -1809,6 +1851,9 @@ mod tests {
                         zoomed: false,
                         focused: Some(12),
                         root_pane: Some(12),
+                        drawer_pane: None,
+                        drawer_hidden: false,
+                        drawer_ratio: None,
                     },
                     TabSnapshot {
                         custom_name: None,
@@ -1817,6 +1862,9 @@ mod tests {
                         zoomed: false,
                         focused: Some(13),
                         root_pane: Some(13),
+                        drawer_pane: None,
+                        drawer_hidden: false,
+                        drawer_ratio: None,
                     },
                 ],
                 active_tab: 3,
@@ -1880,6 +1928,9 @@ mod tests {
                 zoomed: false,
                 focused: Some(10),
                 root_pane: Some(10),
+                drawer_pane: None,
+                drawer_hidden: false,
+                drawer_ratio: None,
             }],
             active_tab: 0,
         };
@@ -1931,6 +1982,9 @@ mod tests {
                     zoomed: false,
                     focused: Some(0),
                     root_pane: Some(0),
+                    drawer_pane: None,
+                    drawer_hidden: false,
+                    drawer_ratio: None,
                 }],
                 active_tab: 0,
             }],
@@ -2272,6 +2326,9 @@ mod tests {
                     zoomed: false,
                     focused: Some(0),
                     root_pane: Some(0),
+                    drawer_pane: None,
+                    drawer_hidden: false,
+                    drawer_ratio: None,
                 }],
                 active_tab: 0,
             }],

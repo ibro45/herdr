@@ -22,6 +22,7 @@ fn default_command_timeout_seconds() -> u64 {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TabBarRightEntryConfig {
     Zoom,
+    Attention,
     Hostname,
     Datetime {
         #[serde(default = "default_datetime_format")]
@@ -104,6 +105,7 @@ pub(crate) fn tab_bar_right_diagnostics(entries: &[TabBarRightEntryConfig]) -> V
                 }
             }
             TabBarRightEntryConfig::Zoom
+            | TabBarRightEntryConfig::Attention
             | TabBarRightEntryConfig::Hostname
             | TabBarRightEntryConfig::Text { .. } => {}
         }

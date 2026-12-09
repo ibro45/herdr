@@ -83,6 +83,10 @@ struct LegacyWorkspaceSnapshot {
     root_pane: Option<u32>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct TabSnapshot {
     #[serde(default)]
@@ -94,6 +98,12 @@ pub struct TabSnapshot {
     pub focused: Option<u32>,
     #[serde(default)]
     pub root_pane: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawer_pane: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub drawer_hidden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawer_ratio: Option<f32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -164,6 +174,9 @@ impl From<LegacyWorkspaceSnapshot> for WorkspaceSnapshot {
             zoomed: snap.zoomed,
             focused: snap.focused,
             root_pane: snap.root_pane,
+            drawer_pane: None,
+            drawer_hidden: false,
+            drawer_ratio: None,
         };
 
         Self {
@@ -403,6 +416,9 @@ fn capture_tab(
         zoomed: tab.zoomed,
         focused: Some(tab.layout.focused().raw()),
         root_pane: Some(tab.root_pane.raw()),
+        drawer_pane: tab.drawer_pane.map(|id| id.raw()),
+        drawer_hidden: tab.drawer_hidden,
+        drawer_ratio: tab.drawer_pane.is_some().then_some(tab.drawer_ratio),
     }
 }
 
@@ -751,6 +767,9 @@ mod tests {
                     zoomed: false,
                     focused: Some(0),
                     root_pane: Some(0),
+                    drawer_pane: None,
+                    drawer_hidden: false,
+                    drawer_ratio: None,
                 }],
                 active_tab: 0,
             }],
@@ -1454,6 +1473,9 @@ mod tests {
                     zoomed: false,
                     focused: Some(0),
                     root_pane: Some(0),
+                    drawer_pane: None,
+                    drawer_hidden: false,
+                    drawer_ratio: None,
                 }],
                 active_tab: 0,
             }],

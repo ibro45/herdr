@@ -191,6 +191,8 @@ impl ClientShellConfig {
             preferences: preferences::ClientChromePreferences::default(),
             startup_config_diagnostic: None,
             startup_onboarding: false,
+            worktree_agents: config.ui.worktree_agents.clone(),
+            git_diff_command: config.ui.git_diff_command.clone(),
         }
     }
 
@@ -399,6 +401,8 @@ impl ClientShellConfig {
                 self.mouse_scroll_lines = ui.mouse_scroll_lines();
                 self.right_click_passthrough_modifiers = ui.right_click_passthrough_modifiers();
                 self.redraw_on_focus_gained = ui.redraw_on_focus_gained;
+                self.worktree_agents = ui.worktree_agents.clone();
+                self.git_diff_command = ui.git_diff_command.clone();
             }
         }
 

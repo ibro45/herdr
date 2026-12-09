@@ -1061,9 +1061,10 @@
           "key": "ui.tab_bar_right",
           "type": "array",
           "default": "[]",
-          "description": "Configure ordered right-aligned tab bar entries. Supported types are zoom, hostname, datetime, text, and command.",
+          "description": "Configure ordered right-aligned tab bar entries. Supported types are zoom, attention, hostname, datetime, text, and command.",
           "values": [
             "zoom",
+            "attention",
             "hostname",
             "datetime",
             "text",
@@ -1101,6 +1102,18 @@
             "dots",
             "symbols"
           ]
+        },
+        {
+          "key": "ui.worktree_agents",
+          "type": "array",
+          "default": "[\"claude\", \"codex\"]",
+          "description": "Agent launchers offered in quick New <agent> in worktree flows in the Command Palette and unified New menu. Set to [] to disable."
+        },
+        {
+          "key": "ui.git_diff_command",
+          "type": "string",
+          "default": "unset",
+          "description": "Optional configured command ID (such as a plugin review command) invoked when clicking a sidebar git_diff badge or running Review diff from the Command Palette."
         },
         {
           "key": "ui.sidebar.agents.header.command",

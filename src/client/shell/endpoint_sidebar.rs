@@ -609,12 +609,20 @@ pub(super) fn render_expanded(
                             nested.width.saturating_sub(if pinned { 2 } else { 0 }),
                             nested.height,
                         );
-                        super::agent_sidebar::render_agent_row(
+                        if let Some(diff_rect) = super::agent_sidebar::render_agent_row(
                             buffer,
                             render_nested,
                             agent_row,
                             config,
-                        );
+                        ) {
+                            if config.git_diff_command.is_some() {
+                                hits.git_diff_badges.push((
+                                    diff_rect,
+                                    endpoint.endpoint_id.clone(),
+                                    ClientEndpointFocusTarget::Pane(agent_row.pane_id.clone()),
+                                ));
+                            }
+                        }
                         if pinned {
                             unified_sidebar::render_pin_badge(buffer, rect, palette);
                         }

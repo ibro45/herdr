@@ -783,6 +783,7 @@ pub(crate) struct PaneFocusTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TabBarStatusSegment {
     Zoom,
+    Attention,
     Text(Option<String>),
 }
 

@@ -314,10 +314,10 @@ impl<'a> NavigatorLayout<'a> {
     }
 }
 
-fn next_pane_with_status(
-    snapshot: &ClientShellSnapshot,
+fn ordered_matching_panes_in_snapshot<'a>(
+    snapshot: &'a ClientShellSnapshot,
     status: AgentStatus,
-) -> Option<&str> {
+) -> (Option<&'a str>, Option<&'a str>) {
     let matching = snapshot
         .agents
         .iter()
@@ -325,7 +325,7 @@ fn next_pane_with_status(
         .map(|agent| agent.pane_id.as_str())
         .collect::<HashSet<_>>();
     if matching.is_empty() {
-        return None;
+        return (None, None);
     }
     let layout = NavigatorLayout::new(snapshot);
     let panes = super::sidebar::workspace_entries(snapshot, &HashSet::new())
@@ -338,7 +338,7 @@ fn next_pane_with_status(
         .flatten()
         .filter_map(|tab| layout.panes_by_tab.get(tab.tab_id.as_str()))
         .flatten();
-    let mut wrapped = None;
+    let mut before_current = None;
     let mut after_current = false;
     for pane in panes {
         let pane_id = pane.pane_id.as_str();
@@ -346,12 +346,12 @@ fn next_pane_with_status(
             after_current = true;
         } else if matching.contains(pane_id) {
             if after_current {
-                return Some(pane_id);
+                return (Some(pane_id), before_current);
             }
-            wrapped.get_or_insert(pane_id);
+            before_current.get_or_insert(pane_id);
         }
     }
-    wrapped
+    (None, before_current)
 }
 
 fn next_target_with_status(
@@ -359,11 +359,18 @@ fn next_target_with_status(
     active_endpoint_id: &ClientEndpointId,
     active_snapshot: Option<&ClientShellSnapshot>,
     status: AgentStatus,
+    wrap_active_before_remote: bool,
 ) -> Option<(ClientEndpointId, String)> {
-    // Cycle matching panes on the active machine first; fall back to other online machines
-    // only when no other matching pane exists on the active machine.
-    if let Some(pane_id) = active_snapshot.and_then(|snap| next_pane_with_status(snap, status)) {
+    let (active_after, active_wrapped) = active_snapshot
+        .map(|snap| ordered_matching_panes_in_snapshot(snap, status))
+        .unwrap_or((None, None));
+    if let Some(pane_id) = active_after {
         return Some((active_endpoint_id.clone(), pane_id.to_owned()));
+    }
+    if wrap_active_before_remote {
+        if let Some(pane_id) = active_wrapped {
+            return Some((active_endpoint_id.clone(), pane_id.to_owned()));
+        }
     }
     let active_index = endpoints
         .iter()
@@ -405,7 +412,7 @@ fn next_target_with_status(
             return Some((endpoint.endpoint_id.clone(), pane.pane_id.clone()));
         }
     }
-    None
+    active_wrapped.map(|pane_id| (active_endpoint_id.clone(), pane_id.to_owned()))
 }
 
 pub(super) fn next_blocked_target(
@@ -418,6 +425,7 @@ pub(super) fn next_blocked_target(
         active_endpoint_id,
         active_snapshot,
         AgentStatus::Blocked,
+        true,
     )
 }
 
@@ -431,6 +439,7 @@ pub(super) fn next_attention_target(
         active_endpoint_id,
         active_snapshot,
         AgentStatus::Blocked,
+        false,
     )
     .or_else(|| {
         next_target_with_status(
@@ -438,6 +447,7 @@ pub(super) fn next_attention_target(
             active_endpoint_id,
             active_snapshot,
             AgentStatus::Done,
+            false,
         )
     })
 }

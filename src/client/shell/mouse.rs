@@ -2506,6 +2506,23 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                if let Some((endpoint_id, target)) = self
+                    .hits
+                    .git_diff_badges
+                    .iter()
+                    .find(|(rect, _, _)| super::contains(*rect, point))
+                    .map(|(_, endpoint_id, target)| (endpoint_id.clone(), target.clone()))
+                {
+                    if let Some(command_id) = self.config.git_diff_command.clone() {
+                        let is_active = endpoint_id == self.active_endpoint_id;
+                        self.focus_or_activate(endpoint_id, target, outcome);
+                        if is_active {
+                            self.invoke_configured_command(&command_id, outcome);
+                        }
+                        outcome.repaint = true;
+                        return;
+                    }
+                }
                 if self.hits.unified_spaces {
                     if let Some(workspace_id) = self
                         .hits

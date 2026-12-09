@@ -53,6 +53,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) preferences: preferences::ClientChromePreferences,
     pub(super) startup_config_diagnostic: Option<String>,
     pub(super) startup_onboarding: bool,
+    pub(super) worktree_agents: Vec<String>,
+    pub(super) git_diff_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +92,7 @@ pub(super) struct ShellHitMap {
     pub(super) sidebar_tab_groups: Vec<(Rect, String)>,
     pub(super) space_tabs: Vec<(Rect, String)>,
     pub(super) settled_toggles: Vec<(Rect, String)>,
+    pub(super) git_diff_badges: Vec<(Rect, ClientEndpointId, ClientEndpointFocusTarget)>,
     pub(super) unified_spaces: bool,
     pub(super) workspace_body: Rect,
     pub(super) workspace_scrollbar: Rect,
@@ -545,8 +548,7 @@ pub(super) enum ClientContextMenuAction {
     ToggleGroup,
     NewTab,
     NewSpace,
-    NewClaudeWorktree,
-    NewCodexWorktree,
+    NewAgentWorktree(usize),
     ReuseLastWorktree,
     RenamePane,
     ClearPaneName,
@@ -568,6 +570,7 @@ pub(super) enum ClientContextMenuTarget {
         workspace_label: String,
         is_git: bool,
         has_last_worktree: bool,
+        worktree_agents: Vec<String>,
     },
     Workspace {
         workspace_id: String,
@@ -1639,14 +1642,30 @@ impl ClientShellState {
         if !self.settled_panes.is_empty() {
             use crate::api::schema::AgentStatus;
             let before = self.settled_panes.len();
+            let previous_snapshot = self.snapshot.as_deref();
             self.settled_panes.retain(|id| {
                 snapshot.panes.iter().any(|pane| &pane.pane_id == id)
                     && !snapshot.agents.iter().any(|agent| {
-                        &agent.pane_id == id
-                            && matches!(
+                        if &agent.pane_id != id
+                            || !matches!(
                                 agent.agent_status,
                                 AgentStatus::Blocked | AgentStatus::Working | AgentStatus::Done
                             )
+                        {
+                            return false;
+                        }
+                        // Only auto-unsettle on an actual new state transition so
+                        // explicitly settling an already-Done/Working pane sticks
+                        // until new activity happens.
+                        previous_snapshot.is_none_or(|prev| {
+                            prev.agents
+                                .iter()
+                                .find(|old| old.pane_id == agent.pane_id)
+                                .is_none_or(|old| {
+                                    old.state_change_seq != agent.state_change_seq
+                                        || old.agent_status != agent.agent_status
+                                })
+                        })
                     })
             });
             pane_inbox_changed |= self.settled_panes.len() != before;

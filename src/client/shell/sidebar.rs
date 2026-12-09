@@ -483,7 +483,17 @@ pub(crate) fn render_sidebar(
             if row.focused {
                 render_pane_highlight(buffer, rect, indent, palette);
             }
-            super::super::agent_sidebar::render_agent_row(buffer, nested, row, config);
+            if let Some(diff_rect) =
+                super::super::agent_sidebar::render_agent_row(buffer, nested, row, config)
+            {
+                if config.git_diff_command.is_some() {
+                    hits.git_diff_badges.push((
+                        diff_rect,
+                        state.active_endpoint_id.clone(),
+                        ClientEndpointFocusTarget::Pane(row.pane_id.clone()),
+                    ));
+                }
+            }
             if pinned {
                 render_pin_badge(buffer, rect, palette);
             }
@@ -1034,7 +1044,7 @@ pub(in crate::client::shell) fn render_workspace_rows(
         } else {
             palette.overlay0
         });
-        let spans = crate::ui::resolved_token_spans(
+        let (spans, diff_range) = crate::ui::resolved_token_spans_with_git_diff_range(
             row,
             (
                 status_icon(status, indicators),
@@ -1047,6 +1057,7 @@ pub(in crate::client::shell) fn render_workspace_rows(
             palette,
             area.right().saturating_sub(2).saturating_sub(x) as usize,
         );
+        let _ = diff_range;
         Paragraph::new(Line::from(spans)).render(
             Rect::new(x, y, area.right().saturating_sub(2).saturating_sub(x), 1),
             buffer,

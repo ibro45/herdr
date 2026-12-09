@@ -149,7 +149,7 @@ pub(super) fn snapshot_with_completions(
             }
         })
         .collect();
-    let agents = snapshot
+    let agents: Vec<_> = snapshot
         .agents
         .into_iter()
         .map(|agent| {
@@ -232,6 +232,13 @@ pub(super) fn snapshot_with_completions(
                 .get(tab_index)
         })
         .is_some_and(|tab| tab.zoomed);
+    let (attention_blocked, attention_done) = agents.iter().fold((0usize, 0usize), |counts, agent| {
+        match agent.agent_status {
+            crate::api::schema::AgentStatus::Blocked => (counts.0 + 1, counts.1),
+            crate::api::schema::AgentStatus::Done => (counts.0, counts.1 + 1),
+            _ => counts,
+        }
+    });
     let tab_bar_right = app
         .state
         .tab_bar_right
@@ -243,6 +250,21 @@ pub(super) fn snapshot_with_completions(
                     accent: true,
                 })
             }
+            crate::app::state::TabBarStatusSegment::Attention
+                if attention_blocked > 0 || attention_done > 0 =>
+            {
+                let mut parts = Vec::new();
+                if attention_blocked > 0 {
+                    parts.push(format!("●{attention_blocked}"));
+                }
+                if attention_done > 0 {
+                    parts.push(format!("✓{attention_done}"));
+                }
+                Some(protocol::ClientShellTabStatusSegment {
+                    text: parts.join(" "),
+                    accent: attention_blocked > 0,
+                })
+            }
             crate::app::state::TabBarStatusSegment::Text(Some(text)) if !text.is_empty() => {
                 Some(protocol::ClientShellTabStatusSegment {
                     text: text.clone(),
@@ -250,6 +272,7 @@ pub(super) fn snapshot_with_completions(
                 })
             }
             crate::app::state::TabBarStatusSegment::Zoom
+            | crate::app::state::TabBarStatusSegment::Attention
             | crate::app::state::TabBarStatusSegment::Text(_) => None,
         })
         .collect();

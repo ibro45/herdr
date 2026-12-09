@@ -935,9 +935,11 @@ impl ClientShellState {
     ) -> bool {
         let menu = (code == KeyCode::Menu && modifiers.is_empty())
             || (code == KeyCode::F(10) && modifiers == KeyModifiers::SHIFT);
+        let inbox_toggle =
+            modifiers.is_empty() && matches!(code, KeyCode::Char('p') | KeyCode::Char('s'));
         let row_control =
             modifiers.is_empty() && matches!(code, KeyCode::Enter | KeyCode::Left | KeyCode::Right);
-        if !menu && !row_control {
+        if !menu && !row_control && !inbox_toggle {
             return false;
         }
         let Some(cursor) = self.visible_sidebar_cursor() else {
@@ -957,6 +959,28 @@ impl ClientShellState {
         let endpoint_id = cursor.workspace.endpoint_id.clone();
         let workspace_id = cursor.workspace.workspace_id.clone();
         let target = cursor.target.clone();
+        if inbox_toggle {
+            if endpoint_id == self.active_endpoint_id {
+                if let ClientEndpointFocusTarget::Pane(pane_id) = target {
+                    if code == KeyCode::Char('p') {
+                        self.toggle_pane_pinned(pane_id);
+                    } else {
+                        let will_hide = !self.settled_panes.contains(&pane_id)
+                            && !self.expanded_settled_spaces.contains(&workspace_id);
+                        self.toggle_pane_settled(pane_id);
+                        if will_hide {
+                            if let Some(cursor) = self.sidebar_cursor.as_mut() {
+                                cursor.target = ClientEndpointFocusTarget::Workspace(workspace_id);
+                            }
+                        }
+                    }
+                    self.reveal_navigation_workspace = self.sidebar_cursor.is_some();
+                    outcome.repaint = true;
+                    return true;
+                }
+            }
+            return false;
+        }
         if menu {
             self.open_sidebar_cursor_context_menu(target);
         } else if code == KeyCode::Enter {

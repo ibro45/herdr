@@ -1049,6 +1049,12 @@ pub struct UiConfig {
     pub toast: ToastConfig,
     /// Play sounds when agents change state in background workspaces.
     pub sound: SoundConfig,
+    /// Agent launchers offered in quick "New <agent> in worktree" flows (Command Palette and New menu).
+    /// Empty list disables quick agent-in-worktree entries. Default: ["claude", "codex"].
+    pub worktree_agents: Vec<String>,
+    /// Optional configured command ID (e.g. "persiyanov.reviewr.toggle") invoked when clicking
+    /// a space or pane's `git_diff` badge or running "Review diff" from the Command Palette.
+    pub git_diff_command: Option<String>,
 }
 
 /// Cursor shape (DECSCUSR) used for the forced IME anchor.
@@ -1279,6 +1285,8 @@ impl Default for UiConfig {
             accent: "cyan".into(),
             toast: ToastConfig::default(),
             sound: SoundConfig::default(),
+            worktree_agents: vec!["claude".into(), "codex".into()],
+            git_diff_command: None,
         }
     }
 }

@@ -103,6 +103,7 @@ pub(crate) fn agent_panel_entries_from(
     entries
 }
 
+#[cfg(test)]
 pub(crate) fn resolved_token_spans(
     resolved: &[ResolvedToken],
     state_icon: (&str, Style),
@@ -113,6 +114,30 @@ pub(crate) fn resolved_token_spans(
     palette: &Palette,
     max_width: usize,
 ) -> Vec<Span<'static>> {
+    resolved_token_spans_with_git_diff_range(
+        resolved,
+        state_icon,
+        state_text_style,
+        workspace_style,
+        secondary_style,
+        custom_style,
+        palette,
+        max_width,
+    )
+    .0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolved_token_spans_with_git_diff_range(
+    resolved: &[ResolvedToken],
+    state_icon: (&str, Style),
+    state_text_style: Style,
+    workspace_style: Style,
+    secondary_style: Style,
+    custom_style: Style,
+    palette: &Palette,
+    max_width: usize,
+) -> (Vec<Span<'static>>, Option<(usize, usize)>) {
     let fixed_widths = resolved
         .iter()
         .map(|token| match &token.kind {
@@ -231,6 +256,7 @@ pub(crate) fn resolved_token_spans(
             .last()
             .is_some_and(|&index| matches!(resolved[index].kind, ResolvedTokenKind::StateElapsed(_)));
     let mut spans = Vec::new();
+    let mut git_diff_range = None;
     for (position, index) in visible_indices.iter().copied().enumerate() {
         let token = &resolved[index];
         if position > 0 {
@@ -295,6 +321,7 @@ pub(crate) fn resolved_token_spans(
                 deletions,
                 dirty,
             } => {
+                let start = spans.iter().map(Span::width).sum::<usize>();
                 if *insertions == 0 && *deletions == 0 && *dirty {
                     spans.push(Span::styled(
                         "*",
@@ -320,6 +347,10 @@ pub(crate) fn resolved_token_spans(
                         ));
                     }
                 }
+                let end = spans.iter().map(Span::width).sum::<usize>();
+                if end > start {
+                    git_diff_range = Some((start, end - start));
+                }
             }
             ResolvedTokenKind::TerminalTitle(text) | ResolvedTokenKind::Custom(text) => {
                 spans.push(Span::styled(
@@ -329,7 +360,7 @@ pub(crate) fn resolved_token_spans(
             }
         }
     }
-    spans
+    (spans, git_diff_range)
 }
 
 pub(crate) fn apply_token_style(
