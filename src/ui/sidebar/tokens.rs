@@ -219,7 +219,9 @@ pub(crate) fn separator(previous: &ResolvedToken, current: &ResolvedToken) -> &'
     if matches!(previous.kind, ResolvedTokenKind::StateIcon)
         || matches!(
             current.kind,
-            ResolvedTokenKind::GitStatus { .. } | ResolvedTokenKind::GitDiff { .. }
+            ResolvedTokenKind::GitStatus { .. }
+                | ResolvedTokenKind::GitDiff { .. }
+                | ResolvedTokenKind::StateElapsed(_)
         )
     {
         " "
