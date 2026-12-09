@@ -607,6 +607,10 @@ fn restore_tab(
         let handoff_state_changed_at = imported_runtime
             .as_ref()
             .and_then(|imported| imported.state.last_agent_state_changed_at);
+        #[cfg(unix)]
+        let handoff_program_status = imported_runtime
+            .as_ref()
+            .and_then(|imported| imported.state.program_status.clone());
         let pending_native_agent_restore = if was_imported {
             None
         } else {
@@ -761,6 +765,10 @@ fn restore_tab(
                     terminal.restore_handoff_agent_state(agent_state);
                 }
                 #[cfg(unix)]
+                if let Some(program_status) = handoff_program_status {
+                    terminal.restore_handoff_program_status(program_status);
+                }
+                #[cfg(unix)]
                 if terminal.last_agent_state_changed_at.is_none() {
                     terminal.last_agent_state_changed_at = handoff_state_changed_at;
                 }
@@ -791,6 +799,7 @@ fn restore_tab(
                         terminal.last_agent_state_changed_at = Some(disk_secs);
                     }
                 }
+                runtime.sync_detection_authority(&terminal);
                 panes.insert(*id, PaneState::new(terminal_id.clone()));
                 terminal_runtimes.insert(terminal_id, runtime);
                 terminals.push(terminal);
