@@ -31,6 +31,8 @@ pub(crate) struct HandoffAgentState {
     authority: HookAuthority,
     sequence: Option<u64>,
     acquisition_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_agent_state_changed_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,6 +243,7 @@ impl TerminalState {
             authority: authority.clone(),
             sequence: self.hook_report_sequences.get(&authority.source).copied(),
             acquisition_pending: self.agent_process_acquisition_pending,
+            last_agent_state_changed_at: self.last_agent_state_changed_at,
         })
     }
 
@@ -254,6 +257,9 @@ impl TerminalState {
         self.state = snapshot.authority.state;
         self.hook_authority = Some(snapshot.authority);
         self.agent_process_acquisition_pending = snapshot.acquisition_pending;
+        if let Some(changed_at) = snapshot.last_agent_state_changed_at {
+            self.last_agent_state_changed_at = Some(changed_at);
+        }
     }
 
     pub(crate) fn finish_agent_process_acquisition(&mut self) -> bool {
