@@ -142,7 +142,7 @@ pub(crate) fn resolved_token_spans_with_git_diff_range(
         .iter()
         .map(|token| match &token.kind {
             ResolvedTokenKind::StateIcon => display_width(state_icon.0),
-            ResolvedTokenKind::StateElapsed(text) => display_width(text),
+            ResolvedTokenKind::StateElapsed { text, .. } => display_width(text),
             ResolvedTokenKind::GitStatus { ahead, behind } => {
                 usize::from(*ahead > 0) * display_width(&format!("↑{ahead}"))
                     + usize::from(*behind > 0) * display_width(&format!("↓{behind}"))
@@ -254,7 +254,9 @@ pub(crate) fn resolved_token_spans_with_git_diff_range(
     let trailing_elapsed = visible_indices.len() > 1
         && visible_indices
             .last()
-            .is_some_and(|&index| matches!(resolved[index].kind, ResolvedTokenKind::StateElapsed(_)));
+            .is_some_and(|&index| {
+                matches!(resolved[index].kind, ResolvedTokenKind::StateElapsed { .. })
+            });
     let mut spans = Vec::new();
     let mut git_diff_range = None;
     for (position, index) in visible_indices.iter().copied().enumerate() {
@@ -284,9 +286,9 @@ pub(crate) fn resolved_token_spans_with_git_diff_range(
                 truncate_end(text, budgets[index]),
                 apply_token_style(workspace_style, token.style),
             )),
-            ResolvedTokenKind::StateElapsed(text) => spans.push(Span::styled(
+            ResolvedTokenKind::StateElapsed { text, elapsed_secs } => spans.push(Span::styled(
                 text.clone(),
-                apply_token_style(Style::default().fg(palette.overlay0), token.style),
+                apply_token_style(palette.state_elapsed_style(*elapsed_secs), token.style),
             )),
             ResolvedTokenKind::Machine(text)
             | ResolvedTokenKind::Tab(text)

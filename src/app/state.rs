@@ -37,6 +37,9 @@ pub struct Palette {
     pub accent: Color,
     /// Host-derived text color for accent fills, independent of borders and separators.
     pub(crate) accent_fg: Option<Color>,
+    /// Host-derived `[fresh, mid, stale]` RGB gradient stops for `state_elapsed` when using the
+    /// `terminal` theme on terminals that report OSC 4/10/11 colors.
+    pub(crate) host_elapsed_gradient: Option<[crate::terminal_theme::RgbColor; 3]>,
     /// Background for the tab bar, floating panels, overlays, and modals.
     pub panel_bg: Color,
     /// Optional desktop sidebar background. Reset preserves the terminal background.
@@ -90,10 +93,70 @@ impl Palette {
         }
     }
 
+    /// Theme-aware recency gradient for the sidebar `state_elapsed` token.
+    ///
+    /// Uses a logarithmic time curve from fresh (`<1m`..`30m`, vivid `teal`) through
+    /// today (`1h`..`12h`, softly tinted) to yesterday (`1d`, neutral muted gray `overlay0`)
+    /// and deeper receded gray for last week (`7d`) and older (`30d+`), while keeping a
+    /// readability floor against both dark and light backgrounds.
+    pub(crate) fn state_elapsed_style(&self, elapsed_secs: Option<u64>) -> ratatui::style::Style {
+        use crate::terminal_theme::RgbColor;
+        use ratatui::style::{Modifier, Style};
+
+        let Some(secs) = elapsed_secs else {
+            return Style::default().fg(self.overlay0);
+        };
+
+        let age = elapsed_age_factor(secs);
+        const MID_AGE: f64 = 0.68; // ~24h (yesterday)
+
+        if let Some([fresh, mid, stale]) = self.elapsed_rgb_stops() {
+            let color = if age <= MID_AGE {
+                lerp_rgb(fresh, mid, age / MID_AGE)
+            } else {
+                lerp_rgb(mid, stale, (age - MID_AGE) / (1.0 - MID_AGE))
+            };
+            let RgbColor { r, g, b } = color;
+            return Style::default().fg(Color::Rgb(r, g, b));
+        }
+
+        // Plain 16-color ANSI fallback when neither an RGB theme nor host OSC 4/10/11 is available.
+        if age < 0.35 {
+            Style::default().fg(self.teal)
+        } else if age < MID_AGE {
+            Style::default().fg(self.subtext0)
+        } else if age < 0.85 {
+            Style::default().fg(self.overlay0)
+        } else {
+            Style::default()
+                .fg(self.overlay0)
+                .add_modifier(Modifier::DIM)
+        }
+    }
+
+    fn elapsed_rgb_stops(&self) -> Option<[crate::terminal_theme::RgbColor; 3]> {
+        if let Some(stops) = self.host_elapsed_gradient {
+            return Some(stops);
+        }
+        let fresh = color_to_rgb(self.teal)?;
+        let mid = color_to_rgb(self.overlay0)?;
+        let stale = if let Some(bg) = color_to_rgb(self.panel_bg) {
+            let target = lerp_rgb(mid, bg, 0.42);
+            let floor = mid.contrast_ratio(bg).min(2.2);
+            ensure_min_contrast(target, bg, mid, floor)
+        } else if let Some(surface1) = color_to_rgb(self.surface1) {
+            surface1
+        } else {
+            mid
+        };
+        Some([fresh, mid, stale])
+    }
+
     /// Catppuccin Mocha — the default.
     pub fn catppuccin() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(137, 180, 250), // blue
             panel_bg: Color::Rgb(24, 24, 37),
             sidebar_bg: Color::Reset,
@@ -120,6 +183,7 @@ impl Palette {
     pub fn catppuccin_latte() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(30, 102, 245),
             panel_bg: Color::Rgb(239, 241, 245),
             sidebar_bg: Color::Reset,
@@ -146,6 +210,7 @@ impl Palette {
     pub fn terminal() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Blue,
             panel_bg: Color::Reset,
             sidebar_bg: Color::Reset,
@@ -234,6 +299,14 @@ impl Palette {
                 *color = Color::Reset;
             }
         }
+        if let Some(cyan) = host.palette[6] {
+            let fresh = ensure_min_contrast(cyan, background, foreground, 3.0);
+            let mid = lerp_rgb(background, foreground, 0.54);
+            let stale_target = lerp_rgb(background, foreground, 0.30);
+            let stale_floor = mid.contrast_ratio(background).min(2.2);
+            let stale = ensure_min_contrast(stale_target, background, foreground, stale_floor);
+            palette.host_elapsed_gradient = Some([fresh, mid, stale]);
+        }
         palette
     }
 
@@ -241,6 +314,7 @@ impl Palette {
     pub fn tokyo_night() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(122, 162, 247), // blue
             panel_bg: Color::Rgb(26, 27, 38),
             sidebar_bg: Color::Reset,
@@ -267,6 +341,7 @@ impl Palette {
     pub fn tokyo_night_day() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(46, 125, 233),
             panel_bg: Color::Rgb(225, 226, 231),
             sidebar_bg: Color::Reset,
@@ -293,6 +368,7 @@ impl Palette {
     pub fn dracula() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(189, 147, 249), // purple
             panel_bg: Color::Rgb(40, 42, 54),
             sidebar_bg: Color::Reset,
@@ -319,6 +395,7 @@ impl Palette {
     pub fn nord() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(136, 192, 208), // frost
             panel_bg: Color::Rgb(46, 52, 64),
             sidebar_bg: Color::Reset,
@@ -345,6 +422,7 @@ impl Palette {
     pub fn gruvbox() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(215, 153, 33), // yellow
             panel_bg: Color::Rgb(40, 40, 40),
             sidebar_bg: Color::Reset,
@@ -371,6 +449,7 @@ impl Palette {
     pub fn gruvbox_light() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(7, 102, 120),
             panel_bg: Color::Rgb(251, 241, 199),
             sidebar_bg: Color::Reset,
@@ -397,6 +476,7 @@ impl Palette {
     pub fn one_dark() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(97, 175, 239), // blue
             panel_bg: Color::Rgb(40, 44, 52),
             sidebar_bg: Color::Reset,
@@ -423,6 +503,7 @@ impl Palette {
     pub fn one_light() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(64, 120, 242),
             panel_bg: Color::Rgb(250, 250, 250),
             sidebar_bg: Color::Reset,
@@ -449,6 +530,7 @@ impl Palette {
     pub fn solarized() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(38, 139, 210), // blue
             panel_bg: Color::Rgb(0, 43, 54),
             sidebar_bg: Color::Reset,
@@ -475,6 +557,7 @@ impl Palette {
     pub fn solarized_light() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(38, 139, 210),
             panel_bg: Color::Rgb(253, 246, 227),
             sidebar_bg: Color::Reset,
@@ -501,6 +584,7 @@ impl Palette {
     pub fn kanagawa() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(126, 156, 216), // blue
             panel_bg: Color::Rgb(31, 31, 40),
             sidebar_bg: Color::Reset,
@@ -527,6 +611,7 @@ impl Palette {
     pub fn kanagawa_lotus() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(77, 105, 155),
             panel_bg: Color::Rgb(242, 236, 188),
             sidebar_bg: Color::Reset,
@@ -553,6 +638,7 @@ impl Palette {
     pub fn rose_pine() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(196, 167, 231), // iris
             panel_bg: Color::Rgb(25, 23, 36),
             sidebar_bg: Color::Reset,
@@ -579,6 +665,7 @@ impl Palette {
     pub fn rose_pine_dawn() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(144, 122, 169),
             panel_bg: Color::Rgb(250, 244, 237),
             sidebar_bg: Color::Reset,
@@ -605,6 +692,7 @@ impl Palette {
     pub fn vesper() -> Self {
         Self {
             accent_fg: None,
+            host_elapsed_gradient: None,
             accent: Color::Rgb(255, 199, 153),
             panel_bg: Color::Rgb(26, 26, 26),
             sidebar_bg: Color::Reset,
@@ -657,6 +745,9 @@ impl Palette {
         use crate::config::parse_color;
         if custom.accent.is_some() || custom.panel_bg.is_some() || custom.surface_dim.is_some() {
             self.accent_fg = None;
+        }
+        if custom.teal.is_some() || custom.overlay0.is_some() {
+            self.host_elapsed_gradient = None;
         }
         if let Some(c) = &custom.accent {
             self.accent = parse_color(c);
@@ -722,6 +813,9 @@ impl Palette {
         use crate::config::parse_color;
         if custom.accent.is_some() || custom.panel_bg.is_some() || custom.surface_dim.is_some() {
             self.accent_fg = None;
+        }
+        if custom.teal.is_some() || custom.overlay0.is_some() {
+            self.host_elapsed_gradient = None;
         }
         if let Some(c) = &custom.accent {
             self.accent = parse_color(c);
@@ -1694,4 +1788,129 @@ mod tests {
             KeyModifiers::SHIFT,
         ));
     }
+
+    #[test]
+    fn state_elapsed_style_fades_from_fresh_color_to_muted_gray_on_dark_and_light_themes() {
+        for palette in [Palette::catppuccin(), Palette::catppuccin_latte()] {
+            let bg = color_to_rgb(palette.panel_bg).expect("rgb panel_bg");
+            let fresh = color_to_rgb(palette.state_elapsed_style(Some(0)).fg.unwrap()).unwrap();
+            let ten_min = color_to_rgb(palette.state_elapsed_style(Some(600)).fg.unwrap()).unwrap();
+            let two_hours =
+                color_to_rgb(palette.state_elapsed_style(Some(7_200)).fg.unwrap()).unwrap();
+            let one_day =
+                color_to_rgb(palette.state_elapsed_style(Some(86_400)).fg.unwrap()).unwrap();
+            let one_week =
+                color_to_rgb(palette.state_elapsed_style(Some(7 * 86_400)).fg.unwrap()).unwrap();
+            let one_month =
+                color_to_rgb(palette.state_elapsed_style(Some(30 * 86_400)).fg.unwrap()).unwrap();
+
+            assert_eq!(Color::Rgb(fresh.r, fresh.g, fresh.b), palette.teal);
+            assert_ne!(fresh, ten_min);
+            assert_ne!(ten_min, two_hours);
+            assert_ne!(two_hours, one_day);
+            assert_ne!(one_day, one_week);
+            assert_ne!(one_week, one_month);
+            // Fresh pops more against the background than stale ages, while stale stays legible.
+            assert!(fresh.contrast_ratio(bg) > one_month.contrast_ratio(bg));
+            assert!(one_day.contrast_ratio(bg) >= one_month.contrast_ratio(bg));
+            assert!(one_month.contrast_ratio(bg) >= 2.0);
+        }
+    }
+
+    #[test]
+    fn state_elapsed_style_uses_host_rgb_gradient_for_terminal_theme_and_ansi_fallback_without_host()
+    {
+        use crate::terminal_theme::{RgbColor, TerminalTheme};
+        use ratatui::style::Modifier;
+
+        let mut host = TerminalTheme {
+            foreground: Some(RgbColor {
+                r: 205,
+                g: 214,
+                b: 244,
+            }),
+            background: Some(RgbColor {
+                r: 24,
+                g: 24,
+                b: 37,
+            }),
+            ..TerminalTheme::default()
+        };
+        host.palette[6] = Some(RgbColor {
+            r: 148,
+            g: 226,
+            b: 213,
+        });
+        let palette = Palette::terminal_for_host(&host);
+        let fresh = palette.state_elapsed_style(Some(10)).fg.unwrap();
+        let one_day = palette.state_elapsed_style(Some(86_400)).fg.unwrap();
+        let one_month = palette.state_elapsed_style(Some(30 * 86_400)).fg.unwrap();
+        assert!(matches!(fresh, Color::Rgb(_, _, _)));
+        assert!(matches!(one_day, Color::Rgb(_, _, _)));
+        assert!(matches!(one_month, Color::Rgb(_, _, _)));
+        assert_ne!(fresh, one_day);
+        assert_ne!(one_day, one_month);
+        let bg = host.background.unwrap();
+        assert!(
+            color_to_rgb(fresh).unwrap().contrast_ratio(bg)
+                > color_to_rgb(one_month).unwrap().contrast_ratio(bg)
+        );
+        assert!(color_to_rgb(one_month).unwrap().contrast_ratio(bg) >= 2.2);
+
+        // Plain 16-color terminal fallback without host RGB uses semantic ANSI tiers.
+        let ansi = Palette::terminal();
+        assert_eq!(ansi.state_elapsed_style(Some(30)).fg, Some(ansi.teal));
+        assert_eq!(ansi.state_elapsed_style(Some(7_200)).fg, Some(ansi.subtext0));
+        assert_eq!(ansi.state_elapsed_style(Some(2 * 86_400)).fg, Some(ansi.overlay0));
+        let stale_ansi = ansi.state_elapsed_style(Some(14 * 86_400));
+        assert_eq!(stale_ansi.fg, Some(ansi.overlay0));
+        assert!(stale_ansi.add_modifier.contains(Modifier::DIM));
+    }
+}
+
+fn color_to_rgb(color: Color) -> Option<crate::terminal_theme::RgbColor> {
+    match color {
+        Color::Rgb(r, g, b) => Some(crate::terminal_theme::RgbColor { r, g, b }),
+        _ => None,
+    }
+}
+
+fn elapsed_age_factor(elapsed_secs: u64) -> f64 {
+    const MAX_MINUTES: f64 = 30.0 * 24.0 * 60.0; // 30 days
+    let minutes = elapsed_secs as f64 / 60.0;
+    ((1.0 + minutes).ln() / (1.0 + MAX_MINUTES).ln()).clamp(0.0, 1.0)
+}
+
+fn lerp_rgb(
+    a: crate::terminal_theme::RgbColor,
+    b: crate::terminal_theme::RgbColor,
+    t: f64,
+) -> crate::terminal_theme::RgbColor {
+    let t = t.clamp(0.0, 1.0);
+    let blend = |start: u8, end: u8| -> u8 {
+        (f64::from(start) + (f64::from(end) - f64::from(start)) * t).round() as u8
+    };
+    crate::terminal_theme::RgbColor {
+        r: blend(a.r, b.r),
+        g: blend(a.g, b.g),
+        b: blend(a.b, b.b),
+    }
+}
+
+fn ensure_min_contrast(
+    color: crate::terminal_theme::RgbColor,
+    bg: crate::terminal_theme::RgbColor,
+    toward: crate::terminal_theme::RgbColor,
+    min_ratio: f64,
+) -> crate::terminal_theme::RgbColor {
+    if color.contrast_ratio(bg) >= min_ratio {
+        return color;
+    }
+    for step in 1..=20 {
+        let candidate = lerp_rgb(color, toward, f64::from(step) / 20.0);
+        if candidate.contrast_ratio(bg) >= min_ratio {
+            return candidate;
+        }
+    }
+    toward
 }

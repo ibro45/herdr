@@ -363,13 +363,14 @@ fn agent_row_for(
         .agent
         .as_deref()
         .and_then(crate::detect::parse_agent_label);
-    let elapsed_str = agent.state_changed_at_secs.map(|changed_at| {
+    let elapsed_secs = agent.state_changed_at_secs.map(|changed_at| {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_secs())
             .unwrap_or(changed_at);
-        format_elapsed_secs(now.saturating_sub(changed_at))
+        now.saturating_sub(changed_at)
     });
+    let elapsed_str = elapsed_secs.map(format_elapsed_secs);
     let rows = crate::ui::sidebar_agent_rows(
         &config.agents,
         crate::ui::AgentTokenContext {
@@ -386,6 +387,7 @@ fn agent_row_for(
             canonical_agent,
             branch: agent.branch.as_deref(),
             state_elapsed: elapsed_str.as_deref(),
+            state_elapsed_secs: elapsed_secs,
             git_diff: agent.git_diff,
             tokens: &tokens,
         },

@@ -13,7 +13,10 @@ pub(crate) struct ResolvedToken {
 pub(crate) enum ResolvedTokenKind {
     StateIcon,
     StateText(String),
-    StateElapsed(String),
+    StateElapsed {
+        text: String,
+        elapsed_secs: Option<u64>,
+    },
     Machine(String),
     Workspace(String),
     Tab(String),
@@ -30,7 +33,7 @@ impl ResolvedTokenKind {
     fn text_value(&self) -> Option<&str> {
         match self {
             Self::StateText(value)
-            | Self::StateElapsed(value)
+            | Self::StateElapsed { text: value, .. }
             | Self::Machine(value)
             | Self::Workspace(value)
             | Self::Tab(value)
@@ -68,6 +71,8 @@ pub(crate) struct AgentTokenContext<'a> {
     pub(crate) branch: Option<&'a str>,
     /// Compact elapsed duration since last state transition; `None` when unknown.
     pub(crate) state_elapsed: Option<&'a str>,
+    /// Elapsed seconds since last state transition, for recency gradient coloring.
+    pub(crate) state_elapsed_secs: Option<u64>,
     /// Working-tree dirty/diffstat summary for the pane checkout.
     pub(crate) git_diff: Option<crate::workspace::GitDiffStat>,
     pub(crate) tokens: &'a std::collections::HashMap<String, String>,
@@ -122,7 +127,10 @@ pub(crate) fn agent_rows(
                         AgentSidebarToken::StateElapsed => context
                             .state_elapsed
                             .filter(|elapsed| !elapsed.is_empty())
-                            .map(|elapsed| ResolvedTokenKind::StateElapsed(elapsed.to_owned())),
+                            .map(|elapsed| ResolvedTokenKind::StateElapsed {
+                                text: elapsed.to_owned(),
+                                elapsed_secs: context.state_elapsed_secs,
+                            }),
                         AgentSidebarToken::GitDiff => context
                             .git_diff
                             .filter(|stat| !stat.is_empty())
@@ -221,7 +229,7 @@ pub(crate) fn separator(previous: &ResolvedToken, current: &ResolvedToken) -> &'
             current.kind,
             ResolvedTokenKind::GitStatus { .. }
                 | ResolvedTokenKind::GitDiff { .. }
-                | ResolvedTokenKind::StateElapsed(_)
+                | ResolvedTokenKind::StateElapsed { .. }
         )
     {
         " "
@@ -271,6 +279,7 @@ mod tests {
             canonical_agent: entry.canonical_agent,
             branch: entry.tokens.get("branch").map(String::as_str),
             state_elapsed: None,
+            state_elapsed_secs: None,
             git_diff: None,
             tokens: &entry.tokens,
         }
@@ -712,7 +721,9 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
         entry.terminal_title_stripped = Some("Work".into());
         let mut ctx = context(&entry);
         ctx.state_elapsed = Some("4m");
+        ctx.state_elapsed_secs = Some(240);
         let rows = agent_rows(&config, ctx, "idle");
+        let palette = super::super::Palette::catppuccin();
         let theme = ratatui::style::Style::default();
         let spans = super::super::resolved_token_spans(
             &rows[0],
@@ -721,16 +732,38 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             theme,
             theme,
             theme,
-            &super::super::Palette::catppuccin(),
+            &palette,
             16,
         );
         let rendered: String = spans.iter().map(|span| span.content.as_ref()).collect();
         assert_eq!(rendered, "● Work        4m");
         assert!(!rendered.contains('·'));
+        let fresh_style = spans.last().unwrap().style;
+
+        let mut old_ctx = context(&entry);
+        old_ctx.state_elapsed = Some("14d");
+        old_ctx.state_elapsed_secs = Some(14 * 86_400);
+        let old_rows = agent_rows(&config, old_ctx, "idle");
+        let old_spans = super::super::resolved_token_spans(
+            &old_rows[0],
+            ("●", theme),
+            theme,
+            theme,
+            theme,
+            theme,
+            &palette,
+            16,
+        );
+        assert_ne!(fresh_style.fg, old_spans.last().unwrap().style.fg);
+        assert_eq!(
+            old_spans.last().unwrap().style,
+            palette.state_elapsed_style(Some(14 * 86_400))
+        );
 
         entry.terminal_title_stripped = Some("Very long agent session title".into());
         let mut ctx = context(&entry);
         ctx.state_elapsed = Some("4m");
+        ctx.state_elapsed_secs = Some(240);
         let rows = agent_rows(&config, ctx, "idle");
         let spans = super::super::resolved_token_spans(
             &rows[0],
@@ -739,7 +772,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             theme,
             theme,
             theme,
-            &super::super::Palette::catppuccin(),
+            &palette,
             16,
         );
         let rendered: String = spans.iter().map(|span| span.content.as_ref()).collect();
