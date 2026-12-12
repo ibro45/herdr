@@ -135,7 +135,21 @@ fn take_startup_cwd() -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
+fn clear_stale_handoff_config_path() {
+    let Some(override_path) = std::env::var_os(crate::config::CONFIG_PATH_ENV_VAR) else {
+        return;
+    };
+    if override_path.is_empty() || Path::new(&override_path).exists() {
+        return;
+    }
+    if crate::config::config_dir().join("config.toml").exists() {
+        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+    }
+}
+
+#[cfg(unix)]
 fn run_handoff_import_server(socket_path: &Path, token: &str) -> io::Result<()> {
+    clear_stale_handoff_config_path();
     let loaded_config = config::Config::load();
     let mut received = crate::server::handoff::receive(socket_path, token)?;
     crate::server::handoff::log_import_result(received.manifest.panes.len());

@@ -99,6 +99,14 @@ pub(crate) fn spawn_handoff_import(
             .env_remove(crate::api::SOCKET_PATH_ENV_VAR)
             .env_remove(crate::server::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR);
     }
+    if let Some(override_path) = std::env::var_os(crate::config::CONFIG_PATH_ENV_VAR) {
+        if !override_path.is_empty()
+            && !Path::new(&override_path).exists()
+            && crate::config::config_dir().join("config.toml").exists()
+        {
+            command.env_remove(crate::config::CONFIG_PATH_ENV_VAR);
+        }
+    }
     crate::platform::detach_server_daemon_command(&mut command);
     command.spawn().map_err(|err| {
         io::Error::new(
