@@ -349,6 +349,7 @@ pub(in crate::client::shell) fn render_unified_heading(
     };
     let indent = area.width.min(if indented { 2 } else { 0 });
     let mut width = area.width - indent;
+    let mut right_edge = area.right();
     if let Some(summary) = summary {
         let suffix = format!("[{}]", summary.panes);
         let suffix_width = display_width(&suffix);
@@ -361,6 +362,50 @@ pub(in crate::client::shell) fn render_unified_heading(
                 Style::default().fg(palette.overlay0),
             );
             width -= suffix_width + 1;
+            right_edge = right_edge.saturating_sub(suffix_width + 1);
+        }
+    }
+    let show_git_status = config
+        .spaces
+        .rows
+        .iter()
+        .flatten()
+        .any(|token| matches!(token.parts().0, crate::config::SpaceSidebarToken::GitStatus));
+    if show_git_status {
+        if let Some((ahead, behind)) = workspace
+            .git_ahead_behind
+            .filter(|(ahead, behind)| *ahead > 0 || *behind > 0)
+        {
+            let mut git_segments = Vec::new();
+            if ahead > 0 {
+                git_segments.push((format!("↑{ahead}"), palette.green));
+            }
+            if ahead > 0 && behind > 0 {
+                git_segments.push((" ".to_owned(), palette.overlay0));
+            }
+            if behind > 0 {
+                git_segments.push((format!("↓{behind}"), palette.red));
+            }
+            let git_width: u16 = git_segments
+                .iter()
+                .map(|(text, _)| display_width(text))
+                .sum();
+            if width > git_width + 1
+                && width.saturating_sub(git_width + 1) >= display_width(label).min(4)
+            {
+                let mut gx = right_edge.saturating_sub(git_width);
+                for (text, color) in git_segments {
+                    gx = put_segment(
+                        buffer,
+                        gx,
+                        area.y,
+                        right_edge,
+                        &text,
+                        Style::default().fg(color),
+                    );
+                }
+                width -= git_width + 1;
+            }
         }
     }
     let mut statuses = Vec::new();

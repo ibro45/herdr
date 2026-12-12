@@ -288,3 +288,24 @@ fn clicking_agentless_space_without_other_panes_focuses_instead_of_folding() {
         )
     ));
 }
+
+#[test]
+fn unified_space_heading_renders_git_ahead_behind_commits() {
+    let prefs = TempPrefs::new("heading-git-status");
+    let mut state = prefs.state();
+    let mut snapshot = spaces("boot-1", TWO);
+    snapshot.workspaces[0].git_ahead_behind = Some((5, 2));
+    state.set_snapshot(snapshot);
+    state.set_pane_surface(surface());
+    let composed = state.compose(106, 24).unwrap();
+    let heading_row = state
+        .hits
+        .workspaces
+        .iter()
+        .find(|hit| hit.workspace_id == "w1")
+        .unwrap()
+        .rect;
+    let rows = frame_rows(&composed);
+    let line = &rows[heading_row.y as usize];
+    assert!(line.contains("↑5 ↓2"), "expected commit status in heading: {line:?}");
+}
