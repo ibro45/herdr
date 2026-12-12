@@ -1783,14 +1783,18 @@ impl AppState {
             self.next_agent_state_change_seq += 1;
             if let Some(terminal) = self.terminals.get_mut(&terminal_id) {
                 terminal.last_agent_state_change_seq = Some(self.next_agent_state_change_seq);
-                let is_initial_idle = change.previous_state == AgentState::Unknown
-                    && change.state == AgentState::Idle;
-                if !is_initial_idle {
+                let is_acquisition_transition = change.state == AgentState::Unknown
+                    || (change.previous_state == AgentState::Unknown
+                        && change.state == AgentState::Idle)
+                    || (change.state == AgentState::Idle && suppress_acquisition_completion);
+                if !is_acquisition_transition {
                     terminal.last_agent_state_changed_at = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .ok()
                         .map(|duration| duration.as_secs());
-                } else if terminal.last_agent_state_changed_at.is_none() {
+                } else if change.state != AgentState::Unknown
+                    && terminal.last_agent_state_changed_at.is_none()
+                {
                     let seeded = terminal
                         .hook_authority
                         .as_ref()
@@ -3446,6 +3450,38 @@ mod tests {
             .pop()
             .expect("direct idle state update");
         assert!(direct_idle.suppress_completion);
+
+        // Handoff/restore acquisition (`Idle -> Unknown -> Idle`) must preserve the
+        // existing `last_agent_state_changed_at` instead of resetting it to `now`.
+        let terminal_id = state.terminal_id_for_pane(1, pane_id).unwrap();
+        let preserved_ts = 1_700_000_000;
+        state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .last_agent_state_changed_at = Some(preserved_ts);
+        state.handle_app_event(AppEvent::AgentProcessDetected {
+            pane_id,
+            agent: Agent::Pi,
+            observed_at: Instant::now(),
+        });
+        assert_eq!(
+            state.terminals[&terminal_id].last_agent_state_changed_at,
+            Some(preserved_ts)
+        );
+        state.handle_app_event(AppEvent::StateChanged {
+            pane_id,
+            agent: Some(Agent::Pi),
+            state: AgentState::Idle,
+            visible_blocker: false,
+            visible_working: false,
+            process_exited: false,
+            observed_at: Instant::now(),
+        });
+        assert_eq!(
+            state.terminals[&terminal_id].last_agent_state_changed_at,
+            Some(preserved_ts)
+        );
 
         state.handle_app_event(AppEvent::AgentProcessDetected {
             pane_id,
